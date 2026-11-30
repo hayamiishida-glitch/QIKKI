@@ -24,7 +24,6 @@ import type {
   Reminder,
   SyncAdapterStatus,
 } from '../types/reminder';
-import { GoogleMark } from './TopBar';
 import { useAuth } from '../contexts/AuthContext';
 import { UserAvatar } from './UserAvatar';
 import { ProfilePictureModal } from './ProfilePictureModal';
@@ -34,7 +33,6 @@ interface SyncAndAppViewProps {
   syncStatus: SyncAdapterStatus;
   user: User | null;
   isSigningIn: boolean;
-  isWaitingForBrowserAuth?: boolean;
   isCloudSyncing: boolean;
   authError: string | null;
   needsNewTabForAuth: boolean;
@@ -46,7 +44,6 @@ interface SyncAndAppViewProps {
     bundle: PortableSyncBundle
   ) => Promise<{ added: number; updated: number }>;
   onOpenPreferences?: () => void;
-  onOpenAuth?: () => void;
   onClearLocalData?: () => Promise<void>;
   onAccountDeleted?: () => Promise<void>;
   embeddedInPreferences?: boolean;
@@ -57,7 +54,6 @@ export const SyncAndAppView: React.FC<SyncAndAppViewProps> = ({
   syncStatus,
   user,
   isSigningIn,
-  isWaitingForBrowserAuth = false,
   isCloudSyncing,
   authError,
   needsNewTabForAuth,
@@ -67,7 +63,6 @@ export const SyncAndAppView: React.FC<SyncAndAppViewProps> = ({
   onExportBundle,
   onImportBundle,
   onOpenPreferences,
-  onOpenAuth,
   onClearLocalData,
   onAccountDeleted,
   embeddedInPreferences = false,
@@ -78,7 +73,6 @@ export const SyncAndAppView: React.FC<SyncAndAppViewProps> = ({
     sendPasswordReset,
     deleteAccount,
     isDeletingAccount,
-    authErrorCode,
     authErrorAction,
     clearAuthError,
     avatarUrl,
@@ -232,11 +226,6 @@ export const SyncAndAppView: React.FC<SyncAndAppViewProps> = ({
     setFeedback(result.message);
     setIsManualSyncing(false);
   };
-
-  const initials = (user?.displayName || user?.email || 'Q')
-    .trim()
-    .slice(0, 1)
-    .toUpperCase();
 
   return (
     <div className="space-y-6">

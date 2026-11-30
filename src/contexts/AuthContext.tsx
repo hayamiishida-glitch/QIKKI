@@ -241,11 +241,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         setAuthErrorCode(null);
         setAuthErrorAction(null);
         setNeedsNewTabForAuth(false);
-        void ensureUserProfileDoc(firebaseUser, detectDeviceOrigin()).catch(
-          (err) => {
-            console.error('Could not sync user profile document:', err);
-          }
-        );
+        void ensureUserProfileDoc(firebaseUser, detectDeviceOrigin()).catch(() => {});
       }
     });
     return () => {
@@ -255,21 +251,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
   useEffect(() => {
     if (!user || isDeletingAccount) return;
-    const unsubProfile = subscribeUserProfileAvatar(user.uid, (photo) => {
-      setCloudAvatar(photo);
-      if (photo !== null) {
-        try {
-          if (typeof localStorage !== 'undefined') {
-            const key = getAvatarStorageKey(user.uid);
-            const valueToStore = photo ? photo : AVATAR_INITIALS_SENTINEL;
-            localStorage.setItem(key, valueToStore);
-            setLocalAvatar(valueToStore);
+    const unsubProfile = subscribeUserProfileAvatar(
+      user.uid,
+      (photo) => {
+        setCloudAvatar(photo);
+        if (photo !== null) {
+          try {
+            if (typeof localStorage !== 'undefined') {
+              const key = getAvatarStorageKey(user.uid);
+              const valueToStore = photo ? photo : AVATAR_INITIALS_SENTINEL;
+              localStorage.setItem(key, valueToStore);
+              setLocalAvatar(valueToStore);
+            }
+          } catch {
+            // Ignore storage error
           }
-        } catch {
-          // Ignore storage error
         }
+      },
+      () => {
+        // Subscription errors are already logged via handleFirestoreError
       }
-    });
+    );
     return () => {
       unsubProfile();
     };

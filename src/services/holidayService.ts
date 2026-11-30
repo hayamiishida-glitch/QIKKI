@@ -21,14 +21,24 @@ export interface HolidayYearFetchResult {
 
 const HOLIDAY_CACHE_KEY = 'qikki_holidays_cache_v1';
 const COUNTRIES_CACHE_KEY = 'qikki_holiday_countries_v1';
+const PROVIDER_SUPPORT_CACHE_KEY = 'qikki_holiday_provider_support_v1';
 const IP_COUNTRY_CACHE_KEY = 'qikki_ip_country_v1';
 
 const HOLIDAY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours stale-while-revalidate
 const COUNTRIES_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const IP_COUNTRY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
+interface ProviderCountrySupport {
+  nagerCodes: string[];
+  openHolidaysCodes: string[];
+  nagerChecked: boolean;
+  openHolidaysChecked: boolean;
+  cachedAtMs: number;
+}
+
 const inFlightYearFetches = new Map<string, Promise<HolidayYearFetchResult>>();
 let inFlightCountriesFetch: Promise<HolidayCountryOption[]> | null = null;
+let inFlightProviderSupportFetch: Promise<ProviderCountrySupport> | null = null;
 let inFlightIpCountryFetch: Promise<string | null> | null = null;
 
 // Comprehensive IANA timezone -> ISO-3166 alpha-2 country mapping for accurate local detection
@@ -661,6 +671,93 @@ async function fetchFromOpenHolidays(
   );
 }
 
+async function getProviderCountrySupport(): Promise<ProviderCountrySupport> {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(PROVIDER_SUPPORT_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ProviderCountrySupport>;
+        if (
+          Array.isArray(parsed.nagerCodes) &&
+          Array.isArray(parsed.openHolidaysCodes) &&
+          typeof parsed.cachedAtMs === 'number' &&
+          Date.now() - parsed.cachedAtMs < COUNTRIES_TTL_MS
+        ) {
+          return {
+            nagerCodes: parsed.nagerCodes,
+            openHolidaysCodes: parsed.openHolidaysCodes,
+            nagerChecked: Boolean(parsed.nagerChecked),
+            openHolidaysChecked: Boolean(parsed.openHolidaysChecked),
+            cachedAtMs: parsed.cachedAtMs,
+          };
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+
+  if (inFlightProviderSupportFetch) {
+    return inFlightProviderSupportFetch;
+  }
+
+  inFlightProviderSupportFetch = (async () => {
+    const nagerSet = new Set<string>();
+    const openSet = new Set<string>();
+    let nagerChecked = false;
+    let openHolidaysChecked = false;
+
+    const [nagerRes, openRes] = await Promise.allSettled([
+      fetch('https://date.nager.at/api/v3/AvailableCountries').then(async (r) => {
+        if (!r.ok) throw new Error(`Nager countries ${r.status}`);
+        return (await r.json()) as Array<{ countryCode?: string }>;
+      }),
+      fetch('https://openholidaysapi.org/Countries?languageIsoCode=EN').then(async (r) => {
+        if (!r.ok) throw new Error(`OpenHolidays countries ${r.status}`);
+        return (await r.json()) as Array<{ isoCode?: string }>;
+      }),
+    ]);
+
+    if (nagerRes.status === 'fulfilled' && Array.isArray(nagerRes.value)) {
+      nagerChecked = true;
+      for (const item of nagerRes.value) {
+        const code = normalizeCountryCode(item.countryCode);
+        if (code) nagerSet.add(code);
+      }
+    }
+
+    if (openRes.status === 'fulfilled' && Array.isArray(openRes.value)) {
+      openHolidaysChecked = true;
+      for (const item of openRes.value) {
+        const code = normalizeCountryCode(item.isoCode);
+        if (code) openSet.add(code);
+      }
+    }
+
+    const result: ProviderCountrySupport = {
+      nagerCodes: Array.from(nagerSet),
+      openHolidaysCodes: Array.from(openSet),
+      nagerChecked,
+      openHolidaysChecked,
+      cachedAtMs: Date.now(),
+    };
+
+    if (typeof window !== 'undefined' && (nagerChecked || openHolidaysChecked)) {
+      try {
+        localStorage.setItem(PROVIDER_SUPPORT_CACHE_KEY, JSON.stringify(result));
+      } catch {
+        // Ignore quota errors
+      }
+    }
+
+    return result;
+  })().finally(() => {
+    inFlightProviderSupportFetch = null;
+  });
+
+  return inFlightProviderSupportFetch;
+}
+
 export async function fetchLocalizedHolidaysForYear(
   year: number,
   countryCode: string,
@@ -693,17 +790,52 @@ export async function fetchLocalizedHolidaysForYear(
 
   const promise = (async (): Promise<HolidayYearFetchResult> => {
     try {
+      const support = await getProviderCountrySupport();
+      const canUseNager =
+        support.nagerChecked && support.nagerCodes.includes(normalizedCode);
+      const canUseOpenHolidays =
+        support.openHolidaysChecked &&
+        support.openHolidaysCodes.includes(normalizedCode);
+
+      if (
+        support.nagerChecked &&
+        support.openHolidaysChecked &&
+        !canUseNager &&
+        !canUseOpenHolidays
+      ) {
+        const fetchedAt = new Date().toISOString();
+        writeHolidayCacheEntry(cacheKey, {
+          holidays: [],
+          source: 'nager',
+          fetchedAt,
+          cachedAtMs: Date.now(),
+        });
+        return { holidays: [], source: 'cache', fetchedAt };
+      }
+
       let holidays: LocalizedHoliday[] = [];
       let source: 'nager' | 'openholidays' = 'nager';
+      let fetched = false;
 
-      try {
-        holidays = await fetchFromNagerDate(year, normalizedCode);
-        if (holidays.length === 0) {
-          throw new Error('Empty holiday list from Nager.Date');
+      if (canUseNager || (!support.nagerChecked && !canUseOpenHolidays)) {
+        try {
+          holidays = await fetchFromNagerDate(year, normalizedCode);
+          source = 'nager';
+          fetched = holidays.length > 0 || !canUseOpenHolidays;
+        } catch {
+          fetched = false;
         }
-      } catch {
+      }
+
+      if (!fetched && (canUseOpenHolidays || !support.openHolidaysChecked)) {
         holidays = await fetchFromOpenHolidays(year, normalizedCode);
         source = 'openholidays';
+        fetched = true;
+      }
+
+      if (!fetched) {
+        const fetchedAt = new Date().toISOString();
+        return { holidays: [], source: 'cache', fetchedAt };
       }
 
       const fetchedAt = new Date().toISOString();

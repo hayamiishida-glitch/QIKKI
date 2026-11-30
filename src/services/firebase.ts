@@ -314,9 +314,17 @@ function serializeMutableReminderFields(item: Reminder, fallbackDevice: string) 
       nthWeek: clampInt(item.recurrence?.nthWeek, -1, 4, 1),
       weekday: clampInt(item.recurrence?.weekday, 0, 6, 1),
       targetCount:
-        item.recurrence?.targetCount === null || item.recurrence?.targetCount === 0
-          ? null
-          : clampInt(item.recurrence?.targetCount, 1, 365, 1),
+        typeof item.recurrence?.targetCount === 'number' &&
+        Number.isFinite(item.recurrence.targetCount) &&
+        item.recurrence.targetCount > 0
+          ? clampInt(item.recurrence.targetCount, 1, 365, 1)
+          : null,
+      monthlyLimit:
+        typeof item.recurrence?.monthlyLimit === 'number' &&
+        Number.isFinite(item.recurrence.monthlyLimit) &&
+        item.recurrence.monthlyLimit > 0
+          ? clampInt(item.recurrence.monthlyLimit, 1, 31, 1)
+          : null,
     },
     sound: {
       presetId: (item.sound?.presetId || 'crystal-chime').slice(0, 40),
@@ -376,6 +384,8 @@ function docToReminder(raw: Record<string, unknown>, docId: string): Reminder | 
       weekday: typeof rec.weekday === 'number' ? rec.weekday : 1,
       targetCount:
         typeof rec.targetCount === 'number' && rec.targetCount > 0 ? rec.targetCount : null,
+      monthlyLimit:
+        typeof rec.monthlyLimit === 'number' && rec.monthlyLimit > 0 ? rec.monthlyLimit : null,
     },
     sound: {
       presetId: (typeof snd.presetId === 'string'
@@ -474,7 +484,8 @@ export async function ensureUserProfileDoc(
 
 export function subscribeUserProfileAvatar(
   uid: string,
-  onAvatar: (photoURL: string | null) => void
+  onAvatar: (photoURL: string | null) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
@@ -487,7 +498,13 @@ export function subscribeUserProfileAvatar(
       onAvatar(photo);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        const errObj =
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        onError?.(errObj);
+      }
     }
   );
 }
@@ -542,7 +559,16 @@ export async function updateUserAvatar(photoURL: string): Promise<void> {
   }
 }
 
-export async function fetchCloudReminders(uid: string): Promise<Reminder[]> {
+interface CloudRemindersFetchResult {
+  reminders: Reminder[];
+  missingServerCreatedAtIds: Set<string>;
+  missingOwnerIds: Set<string>;
+  missingCreatedAtIds: Set<string>;
+}
+
+async function fetchCloudRemindersWithMeta(
+  uid: string
+): Promise<CloudRemindersFetchResult> {
   const colPath = `users/${uid}/reminders`;
   try {
     const q = query(
@@ -552,21 +578,40 @@ export async function fetchCloudReminders(uid: string): Promise<Reminder[]> {
     const snap = await getDocs(q);
     const nowMs = Date.now();
     const list: Reminder[] = [];
+    const missingServerCreatedAtIds = new Set<string>();
+    const missingOwnerIds = new Set<string>();
+    const missingCreatedAtIds = new Set<string>();
     snap.forEach((docSnap) => {
-      const rem = docToReminder(docSnap.data() as Record<string, unknown>, docSnap.id);
+      const raw = docSnap.data() as Record<string, unknown>;
+      const sid = sanitizeDocId(docSnap.id);
+      if (raw.serverCreatedAt == null) missingServerCreatedAtIds.add(sid);
+      if (typeof raw.ownerId !== 'string' || !raw.ownerId) missingOwnerIds.add(sid);
+      if (typeof raw.createdAt !== 'string' || !raw.createdAt) missingCreatedAtIds.add(sid);
+      const rem = docToReminder(raw, docSnap.id);
       if (rem && !isDeletedExpired(rem.deletedAt, rem.expiresAt, nowMs)) {
         list.push(rem);
       }
     });
-    return list;
+    return {
+      reminders: list,
+      missingServerCreatedAtIds,
+      missingOwnerIds,
+      missingCreatedAtIds,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
   }
 }
 
+export async function fetchCloudReminders(uid: string): Promise<Reminder[]> {
+  const res = await fetchCloudRemindersWithMeta(uid);
+  return res.reminders;
+}
+
 export function subscribeCloudReminders(
   uid: string,
-  onReminders: (reminders: Reminder[]) => void
+  onReminders: (reminders: Reminder[]) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const colPath = `users/${uid}/reminders`;
   const q = query(
@@ -587,9 +632,50 @@ export function subscribeCloudReminders(
       onReminders(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, colPath);
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (wrapped) {
+        const errObj =
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        onError?.(errObj);
+      }
     }
   );
+}
+
+const cloudWriteChains = new Map<string, Promise<void>>();
+const latestQueuedSyncVersion = new Map<string, number>();
+const pendingCloudWriteCounts = new Map<string, number>();
+
+export function isReminderCloudWritePending(reminderId: string): boolean {
+  const safeId = sanitizeDocId(reminderId);
+  return (pendingCloudWriteCounts.get(safeId) ?? 0) > 0;
+}
+
+function enqueueReminderCloudOp(
+  uid: string,
+  safeId: string,
+  task: () => Promise<void>
+): Promise<void> {
+  const key = `${uid}:${safeId}`;
+  pendingCloudWriteCounts.set(safeId, (pendingCloudWriteCounts.get(safeId) ?? 0) + 1);
+  const prev = cloudWriteChains.get(key) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(task)
+    .finally(() => {
+      const remaining = (pendingCloudWriteCounts.get(safeId) ?? 1) - 1;
+      if (remaining <= 0) {
+        pendingCloudWriteCounts.delete(safeId);
+      } else {
+        pendingCloudWriteCounts.set(safeId, remaining);
+      }
+      if (cloudWriteChains.get(key) === next) {
+        cloudWriteChains.delete(key);
+      }
+    });
+  cloudWriteChains.set(key, next);
+  return next;
 }
 
 export async function upsertCloudReminder(
@@ -598,41 +684,80 @@ export async function upsertCloudReminder(
   fallbackDevice: string
 ): Promise<void> {
   const safeId = sanitizeDocId(reminder.id);
-  const path = `users/${uid}/reminders/${safeId}`;
-  const ref = doc(db, 'users', uid, 'reminders', safeId);
-  const mutable = serializeMutableReminderFields(reminder, fallbackDevice);
-  const createdAt = (reminder.createdAt || new Date().toISOString()).slice(0, 40);
-
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        id: safeId,
-        ownerId: uid,
-        ...mutable,
-        createdAt,
-        serverCreatedAt: serverTimestamp(),
-        serverUpdatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        ...mutable,
-        serverUpdatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const key = `${uid}:${safeId}`;
+  const targetSyncVersion = clampInt(reminder.syncVersion, 1, 100000000, 1);
+  const prevQueued = latestQueuedSyncVersion.get(key) ?? 0;
+  if (targetSyncVersion >= prevQueued) {
+    latestQueuedSyncVersion.set(key, targetSyncVersion);
   }
+
+  return enqueueReminderCloudOp(uid, safeId, async () => {
+    const newestQueued = latestQueuedSyncVersion.get(key) ?? 0;
+    if (targetSyncVersion < newestQueued) {
+      return;
+    }
+
+    const path = `users/${uid}/reminders/${safeId}`;
+    const ref = doc(db, 'users', uid, 'reminders', safeId);
+    const mutable = serializeMutableReminderFields(reminder, fallbackDevice);
+    const createdAt = (reminder.createdAt || new Date().toISOString()).slice(0, 40);
+
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          id: safeId,
+          ownerId: uid,
+          ...mutable,
+          createdAt,
+          serverCreatedAt: serverTimestamp(),
+          serverUpdatedAt: serverTimestamp(),
+        });
+      } else {
+        const remoteData = snap.data() as Record<string, unknown>;
+        const remoteSync =
+          typeof remoteData.syncVersion === 'number' ? remoteData.syncVersion : 0;
+        const remoteUpdatedMs =
+          typeof remoteData.updatedAt === 'string'
+            ? new Date(remoteData.updatedAt).getTime()
+            : 0;
+        const localUpdatedMs = new Date(mutable.updatedAt).getTime();
+        if (
+          remoteSync > mutable.syncVersion ||
+          (remoteSync === mutable.syncVersion && remoteUpdatedMs > localUpdatedMs)
+        ) {
+          return;
+        }
+        await updateDoc(ref, {
+          ...mutable,
+          ...(typeof remoteData.ownerId !== 'string' || !remoteData.ownerId
+            ? { ownerId: uid }
+            : {}),
+          ...(typeof remoteData.createdAt !== 'string' || !remoteData.createdAt
+            ? { createdAt }
+            : {}),
+          ...(remoteData.serverCreatedAt == null
+            ? { serverCreatedAt: serverTimestamp() }
+            : {}),
+          serverUpdatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  });
 }
 
 export async function deleteCloudReminder(uid: string, reminderId: string): Promise<void> {
   const safeId = sanitizeDocId(reminderId);
-  const path = `users/${uid}/reminders/${safeId}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'reminders', safeId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  return enqueueReminderCloudOp(uid, safeId, async () => {
+    const path = `users/${uid}/reminders/${safeId}`;
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'reminders', safeId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  });
 }
 
 export async function syncLocalAndCloudReminders(
@@ -643,7 +768,12 @@ export async function syncLocalAndCloudReminders(
   options?: { skipUntouchedSeedIds?: Set<string> }
 ): Promise<Reminder[]> {
   const colPath = `users/${uid}/reminders`;
-  const cloudReminders = await fetchCloudReminders(uid);
+  const {
+    reminders: cloudReminders,
+    missingServerCreatedAtIds,
+    missingOwnerIds,
+    missingCreatedAtIds,
+  } = await fetchCloudRemindersWithMeta(uid);
   const cloudMap = new Map<string, Reminder>();
   cloudReminders.forEach((r) => cloudMap.set(sanitizeDocId(r.id), r));
 
@@ -744,6 +874,18 @@ export async function syncLocalAndCloudReminders(
           const mutable = serializeMutableReminderFields(op.item, fallbackDevice);
           batch.update(ref, {
             ...mutable,
+            ...(missingOwnerIds.has(op.item.id) ? { ownerId: uid } : {}),
+            ...(missingCreatedAtIds.has(op.item.id)
+              ? {
+                  createdAt: (op.item.createdAt || new Date().toISOString()).slice(
+                    0,
+                    40
+                  ),
+                }
+              : {}),
+            ...(missingServerCreatedAtIds.has(op.item.id)
+              ? { serverCreatedAt: serverTimestamp() }
+              : {}),
             serverUpdatedAt: serverTimestamp(),
           });
         }
@@ -943,7 +1085,11 @@ export async function saveCloudUserSettings(
         updatedAt: serverTimestamp(),
       });
     } else {
+      const existingData = snap.data() as Record<string, unknown> | undefined;
+      const hasOwnerId =
+        typeof existingData?.ownerId === 'string' && existingData.ownerId === uid;
       await updateDoc(ref, {
+        ...(hasOwnerId ? {} : { ownerId: uid }),
         ...sanitized,
         updatedAt: serverTimestamp(),
       });
@@ -955,7 +1101,8 @@ export async function saveCloudUserSettings(
 
 export function subscribeCloudUserSettings(
   uid: string,
-  onSettings: (snapshot: CloudUserSettingsSnapshot) => void
+  onSettings: (snapshot: CloudUserSettingsSnapshot) => void,
+  onError?: (error: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}/preferences/appearance`;
   const ref = doc(db, 'users', uid, 'preferences', 'appearance');
@@ -999,7 +1146,13 @@ export function subscribeCloudUserSettings(
       });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        const errObj =
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        onError?.(errObj);
+      }
     }
   );
 }

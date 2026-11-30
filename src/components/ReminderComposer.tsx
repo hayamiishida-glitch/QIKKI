@@ -101,7 +101,22 @@ export const ReminderComposer: React.FC<ReminderComposerProps> = ({
     useState<SoundPresetId | null>(null);
   const stopAudioRef = useRef<(() => void) | null>(null);
   const volumePreviewTimerRef = useRef<number | null>(null);
+  const previewSoundTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopAudioRef.current?.();
+      if (volumePreviewTimerRef.current !== null) {
+        window.clearTimeout(volumePreviewTimerRef.current);
+        volumePreviewTimerRef.current = null;
+      }
+      if (previewSoundTimerRef.current !== null) {
+        window.clearTimeout(previewSoundTimerRef.current);
+        previewSoundTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -114,6 +129,10 @@ export const ReminderComposer: React.FC<ReminderComposerProps> = ({
       if (volumePreviewTimerRef.current !== null) {
         window.clearTimeout(volumePreviewTimerRef.current);
         volumePreviewTimerRef.current = null;
+      }
+      if (previewSoundTimerRef.current !== null) {
+        window.clearTimeout(previewSoundTimerRef.current);
+        previewSoundTimerRef.current = null;
       }
       setPreviewingSoundId(null);
       setTitleError(null);
@@ -207,6 +226,10 @@ export const ReminderComposer: React.FC<ReminderComposerProps> = ({
     options?: { toggleIfSame?: boolean; volumeOverride?: number }
   ) => {
     stopAudioRef.current?.();
+    if (previewSoundTimerRef.current !== null) {
+      window.clearTimeout(previewSoundTimerRef.current);
+      previewSoundTimerRef.current = null;
+    }
     if (options?.toggleIfSame && previewingSoundId === presetId) {
       setPreviewingSoundId(null);
       return;
@@ -222,7 +245,8 @@ export const ReminderComposer: React.FC<ReminderComposerProps> = ({
     }
     setPreviewingSoundId(presetId);
     stopAudioRef.current = playReminderSound(presetId, vol, 1);
-    window.setTimeout(() => {
+    previewSoundTimerRef.current = window.setTimeout(() => {
+      previewSoundTimerRef.current = null;
       setPreviewingSoundId((curr) => (curr === presetId ? null : curr));
     }, 1300);
   };

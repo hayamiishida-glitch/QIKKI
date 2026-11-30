@@ -202,8 +202,8 @@ service cloud.firestore {
       allow update: if isVerifiedOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'email', 'displayName', 'photoURL', 'lastActiveDevice', 'updatedAt'
@@ -227,10 +227,13 @@ service cloud.firestore {
         allow update: if isVerifiedOwner(userId) &&
           isValidId(reminderId) &&
           isValidReminder(incoming(), userId, reminderId) &&
-          incoming().id == existing().id &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().serverCreatedAt == existing().serverCreatedAt &&
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId) &&
+          (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+          (
+            ('serverCreatedAt' in existing() && existing().serverCreatedAt is timestamp && incoming().serverCreatedAt == existing().serverCreatedAt) ||
+            ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && incoming().serverCreatedAt == request.time)
+          ) &&
           incoming().serverUpdatedAt == request.time &&
           (
             // Action 1: Edit reminder schedule, details, location, sound, vibration, or recurrence
@@ -241,8 +244,8 @@ service cloud.firestore {
             ]) ||
             // Action 2: Trigger, snooze, complete, advance recurrence, or reactivate
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'location', 'triggerAt', 'status', 'snoozedUntil', 'lastTriggeredAt', 'completedCount',
-              'updatedAt', 'serverUpdatedAt', 'syncVersion', 'deviceOrigin'
+              'location', 'triggerAt', 'recurrence', 'status', 'snoozedUntil', 'lastTriggeredAt', 'completedCount',
+              'deletedAt', 'expiresAt', 'updatedAt', 'serverUpdatedAt', 'syncVersion', 'deviceOrigin'
             ]) ||
             // Action 3: Soft delete or restore from 7-day Recently Deleted
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -254,7 +257,15 @@ service cloud.firestore {
               'status', 'snoozedUntil', 'lastTriggeredAt', 'completedCount',
               'deletedAt', 'expiresAt', 'updatedAt', 'serverUpdatedAt',
               'syncVersion', 'deviceOrigin'
-            ])
+            ]) ||
+            // Action 5: Legacy reminder schema backfill (missing serverCreatedAt / ownerId / createdAt)
+            ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'ownerId', 'title', 'notes', 'location', 'triggerAt', 'timezone', 'recurrence', 'sound', 'vibration',
+                'status', 'snoozedUntil', 'lastTriggeredAt', 'completedCount',
+                'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt',
+                'syncVersion', 'deviceOrigin', 'deletedAt', 'expiresAt'
+              ]))
           );
 
         allow delete: if isVerifiedOwner(userId) &&
@@ -275,7 +286,7 @@ service cloud.firestore {
         allow update: if isVerifiedOwner(userId) &&
           isValidId(prefId) &&
           isValidPreferences(incoming(), userId) &&
-          incoming().ownerId == existing().ownerId &&
+          (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId) &&
           incoming().updatedAt == request.time &&
           (
             // Action 1: Appearance & glass customization
@@ -296,7 +307,7 @@ service cloud.firestore {
             ]) ||
             // Action 5: Full settings sync / schema upgrade across devices
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'appTheme', 'notificationTheme', 'clockFormat', 'accentColor', 'uiTransparency',
+              'ownerId', 'appTheme', 'notificationTheme', 'clockFormat', 'accentColor', 'uiTransparency',
               'defaultSoundPreset', 'defaultSoundVolume', 'defaultSnoozeMinutes', 'defaultVibrationPresetId',
               'temperatureUnit', 'showHeaderWeather', 'weatherLocation',
               'launchAtStartup', 'startMinimized', 'minimizeToTray', 'autoDownloadUpdates',

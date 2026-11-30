@@ -4,11 +4,13 @@ import { Bell, Check, Clock, MapPin, RotateCcw, Vibrate, Volume2, X } from 'luci
 import type { Reminder } from '../types/reminder';
 import type { ThemeMode } from '../hooks/useTheme';
 import {
-  computeNextOccurrence,
+  computeNextUnskippedOccurrence,
   formatRecurrenceSummary,
   formatScheduleDateTime,
+  getCompletionAdvanceAfterDate,
   getRecurrenceProgress,
 } from '../utils/recurrence';
+import type { OccurrenceExclusions } from '../utils/occurrenceExclusions';
 import { getSoundName, playReminderSound } from '../services/soundEngine';
 import {
   formatVibrationSummary,
@@ -20,6 +22,7 @@ interface AlertPopupModalProps {
   isTestPreview: boolean;
   notificationTheme: ThemeMode;
   defaultSnoozeMinutes?: number;
+  occurrenceExclusions?: OccurrenceExclusions;
   onComplete: (reminder: Reminder) => void;
   onSnooze: (reminder: Reminder, minutes: number) => void;
   onDismiss: (reminder: Reminder) => void;
@@ -30,6 +33,7 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
   isTestPreview,
   notificationTheme,
   defaultSnoozeMinutes = 15,
+  occurrenceExclusions,
   onComplete,
   onSnooze,
   onDismiss,
@@ -86,24 +90,17 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
     (activeReminder?.completedCount ?? 0) + 1 >= targetCount;
   const nextOccurrence =
     activeReminder && isRecurring && !reachedTargetOnComplete
-      ? (() => {
-          const triggerMs = new Date(activeReminder.triggerAt).getTime();
-          const snoozeMs = activeReminder.snoozedUntil
-            ? new Date(activeReminder.snoozedUntil).getTime()
-            : 0;
-          const advanceAfter = new Date(
-            Math.max(
-              Date.now(),
-              Number.isNaN(triggerMs) ? 0 : triggerMs,
-              Number.isNaN(snoozeMs) ? 0 : snoozeMs
-            )
-          );
-          return computeNextOccurrence(
+      ? computeNextUnskippedOccurrence(
+          activeReminder.id,
+          activeReminder.triggerAt,
+          activeReminder.recurrence,
+          getCompletionAdvanceAfterDate(
             activeReminder.triggerAt,
-            activeReminder.recurrence,
-            advanceAfter
-          );
-        })()
+            activeReminder.snoozedUntil,
+            new Date()
+          ),
+          occurrenceExclusions
+        )
       : null;
 
   const isDark = notificationTheme === 'dark';

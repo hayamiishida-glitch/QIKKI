@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { DesktopAuthBridge } from './components/DesktopAuthBridge.tsx';
 import { DesktopBrowserLogin } from './components/DesktopBrowserLogin.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthProvider } from './contexts/AuthContext.tsx';
 import './index.css';
 
@@ -48,13 +49,15 @@ if (
 }
 
 createRoot(document.getElementById('root')!).render(
-  isDesktopAuthBridge ? (
-    <DesktopAuthBridge />
-  ) : isDesktopBrowserLogin ? (
-    <DesktopBrowserLogin />
-  ) : (
-    <AuthProvider>
-      <App />
-    </AuthProvider>
-  )
+  <ErrorBoundary>
+    {isDesktopAuthBridge ? (
+      <DesktopAuthBridge />
+    ) : isDesktopBrowserLogin ? (
+      <DesktopBrowserLogin />
+    ) : (
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    )}
+  </ErrorBoundary>
 );

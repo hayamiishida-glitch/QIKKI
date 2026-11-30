@@ -257,6 +257,36 @@ export function computeNextUnskippedOccurrence(
   return null;
 }
 
+/**
+ * Returns the lower-bound cutoff Date when completing a recurring reminder so
+ * the next occurrence never reschedules onto the same local calendar day the
+ * task was completed (nor earlier than its scheduled or snoozed timestamp).
+ */
+export function getCompletionAdvanceAfterDate(
+  triggerAt: string,
+  snoozedUntil?: string | null,
+  completedAt: Date = new Date()
+): Date {
+  const endOfCompletedDay = new Date(
+    completedAt.getFullYear(),
+    completedAt.getMonth(),
+    completedAt.getDate(),
+    23,
+    59,
+    59,
+    999
+  );
+  const triggerMs = new Date(triggerAt).getTime();
+  const snoozeMs = snoozedUntil ? new Date(snoozedUntil).getTime() : 0;
+  return new Date(
+    Math.max(
+      endOfCompletedDay.getTime(),
+      Number.isNaN(triggerMs) ? 0 : triggerMs,
+      Number.isNaN(snoozeMs) ? 0 : snoozeMs
+    )
+  );
+}
+
 export function previewUpcomingOccurrences(
   anchorIso: string,
   rule: RecurrenceRule,

@@ -19,6 +19,7 @@ import {
   formatRecurrenceSummary,
   formatRelativeCountdown,
   formatScheduleDateTime,
+  getCompletionAdvanceAfterDate,
   isDeletedExpired,
 } from './utils/recurrence';
 import {
@@ -50,6 +51,7 @@ import {
 } from './services/updateService';
 import {
   deleteCloudReminder,
+  isReminderCloudWritePending,
   sanitizeCloudUserSettings,
   saveCloudUserSettings,
   subscribeCloudReminders,
@@ -270,7 +272,29 @@ export default function App() {
   const congratsTimerRef = useRef<number | null>(null);
 
   const [tiltStyle, setTiltStyle] = useState({ scale: 1 });
-  const cardRef = useRef<HTMLDivElement | null>(null);
+  const tiltTimerRef = useRef<number | null>(null);
+  const syncScrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (congratsTimerRef.current !== null) {
+        window.clearTimeout(congratsTimerRef.current);
+        congratsTimerRef.current = null;
+      }
+      if (tiltTimerRef.current !== null) {
+        window.clearTimeout(tiltTimerRef.current);
+        tiltTimerRef.current = null;
+      }
+      if (syncScrollTimerRef.current !== null) {
+        window.clearTimeout(syncScrollTimerRef.current);
+        syncScrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const { scrollY } = useScroll();
   const scrollVelocity = useVelocity(scrollY);
@@ -294,8 +318,12 @@ export default function App() {
   const floatTiltX = useTransform(smoothVelocity, [-1200, 0, 1200], [1.8, 0, -1.8]);
 
   const handleClick = () => {
+    if (tiltTimerRef.current !== null) {
+      window.clearTimeout(tiltTimerRef.current);
+    }
     setTiltStyle({ scale: 0.985 });
-    setTimeout(() => {
+    tiltTimerRef.current = window.setTimeout(() => {
+      tiltTimerRef.current = null;
       setTiltStyle({ scale: 1 });
     }, 150);
   };
@@ -312,7 +340,11 @@ export default function App() {
 
   const handleOpenSyncPreferences = useCallback(() => {
     setActiveTab('preferences');
-    window.setTimeout(() => {
+    if (syncScrollTimerRef.current !== null) {
+      window.clearTimeout(syncScrollTimerRef.current);
+    }
+    syncScrollTimerRef.current = window.setTimeout(() => {
+      syncScrollTimerRef.current = null;
       document.getElementById('preferences-sync')?.scrollIntoView({
         behavior: 'smooth',
         block: 'start',
@@ -659,8 +691,7 @@ export default function App() {
           ok: true,
           message: 'Cloud Firestore and local IndexedDB are synchronized.',
         };
-      } catch (err) {
-        console.error('Cloud sync merge error:', err);
+      } catch {
         return {
           ok: false,
           message: 'Could not sync with cloud right now. Changes remain stored locally.',
@@ -696,66 +727,100 @@ export default function App() {
       initialMergeDone = true;
     });
 
-    const unsubReminders = subscribeCloudReminders(user.uid, (cloudAll) => {
-      if (!active || !initialMergeDone) return;
-      void storageAdapter.writeCloudMirror(cloudAll).then((split) => {
-        if (!active) return;
-        setReminders(split.active);
-        setDeletedReminders(split.deleted);
-        setSyncStatus(
-          storageAdapter.updateSyncConfig({
-            provider: 'firebase-cloud',
-            connected: true,
-            lastSyncedAt: new Date().toISOString(),
-            pendingChanges: 0,
-          })
-        );
-      });
-    });
-
-    const unsubPrefs = subscribeCloudUserSettings(user.uid, (snapshot) => {
-      if (!active) return;
-
-      if (!snapshot.exists) {
-        const localSettings = latestSettingsRef.current;
-        const hash = JSON.stringify(localSettings);
-        hydratedSettingsUidRef.current = user.uid;
-        lastSyncedSettingsHashRef.current = hash;
-        void saveCloudUserSettings(user.uid, localSettings).catch((err) =>
-          console.error('Initial cloud settings upload failed:', err)
-        );
-        return;
-      }
-
-      if (!snapshot.isCompleteSchema) {
-        const merged = sanitizeCloudUserSettings({
-          ...latestSettingsRef.current,
-          ...(snapshot.legacyAppearance ?? {}),
+    const unsubReminders = subscribeCloudReminders(
+      user.uid,
+      (cloudAll) => {
+        if (!active || !initialMergeDone) return;
+        const localMap = new Map<string, Reminder>();
+        [...remindersRef.current, ...deletedRef.current].forEach((item) => {
+          localMap.set(item.id, item);
         });
-        const hash = JSON.stringify(merged);
-        hydratedSettingsUidRef.current = user.uid;
-        lastSyncedSettingsHashRef.current = hash;
-        setAppTheme(merged.appTheme);
-        setNotificationTheme(merged.notificationTheme);
-        void saveCloudUserSettings(user.uid, merged).catch((err) =>
-          console.error('Cloud settings schema upgrade failed:', err)
-        );
-        return;
-      }
+        const seenIds = new Set<string>();
+        const reconciled: Reminder[] = cloudAll.map((remote) => {
+          seenIds.add(remote.id);
+          const local = localMap.get(remote.id);
+          if (!local) return remote;
+          const localTime = new Date(local.updatedAt).getTime();
+          const remoteTime = new Date(remote.updatedAt).getTime();
+          const localIsNewer =
+            local.syncVersion > remote.syncVersion ||
+            (local.syncVersion === remote.syncVersion && localTime > remoteTime);
+          return localIsNewer ? local : remote;
+        });
+        localMap.forEach((local, id) => {
+          if (!seenIds.has(id) && isReminderCloudWritePending(id)) {
+            reconciled.push(local);
+          }
+        });
 
-      if (snapshot.settings) {
-        const cloudSettings = snapshot.settings;
-        const cloudHash = JSON.stringify(cloudSettings);
-        hydratedSettingsUidRef.current = user.uid;
-        if (cloudHash !== lastSyncedSettingsHashRef.current) {
-          lastSyncedSettingsHashRef.current = cloudHash;
-          setAppTheme(cloudSettings.appTheme);
-          setNotificationTheme(cloudSettings.notificationTheme);
-          applyCloudPreferences(cloudSettings);
-          applyCloudWeatherLocation(cloudSettings.weatherLocation);
-        }
+        void storageAdapter.writeCloudMirror(reconciled).then((split) => {
+          if (!active) return;
+          remindersRef.current = split.active;
+          deletedRef.current = split.deleted;
+          setReminders(split.active);
+          setDeletedReminders(split.deleted);
+          setSyncStatus(
+            storageAdapter.updateSyncConfig({
+              provider: 'firebase-cloud',
+              connected: true,
+              lastSyncedAt: new Date().toISOString(),
+              pendingChanges: 0,
+            })
+          );
+        });
+      },
+      () => {
+        if (!active) return;
+        setSyncStatus((prev) => ({ ...prev, connected: false }));
       }
-    });
+    );
+
+    const unsubPrefs = subscribeCloudUserSettings(
+      user.uid,
+      (snapshot) => {
+        if (!active) return;
+
+        if (!snapshot.exists) {
+          const localSettings = latestSettingsRef.current;
+          const hash = JSON.stringify(localSettings);
+          hydratedSettingsUidRef.current = user.uid;
+          lastSyncedSettingsHashRef.current = hash;
+          void saveCloudUserSettings(user.uid, localSettings).catch(() => {});
+          return;
+        }
+
+        if (!snapshot.isCompleteSchema) {
+          const merged = sanitizeCloudUserSettings({
+            ...latestSettingsRef.current,
+            ...(snapshot.legacyAppearance ?? {}),
+          });
+          const hash = JSON.stringify(merged);
+          hydratedSettingsUidRef.current = user.uid;
+          lastSyncedSettingsHashRef.current = hash;
+          setAppTheme(merged.appTheme);
+          setNotificationTheme(merged.notificationTheme);
+          void saveCloudUserSettings(user.uid, merged).catch(() => {});
+          return;
+        }
+
+        if (snapshot.settings) {
+          const cloudSettings = snapshot.settings;
+          const cloudHash = JSON.stringify(cloudSettings);
+          hydratedSettingsUidRef.current = user.uid;
+          if (cloudHash !== lastSyncedSettingsHashRef.current) {
+            lastSyncedSettingsHashRef.current = cloudHash;
+            setAppTheme(cloudSettings.appTheme);
+            setNotificationTheme(cloudSettings.notificationTheme);
+            applyCloudPreferences(cloudSettings);
+            applyCloudWeatherLocation(cloudSettings.weatherLocation);
+          }
+        }
+      },
+      () => {
+        if (!active) return;
+        setSyncStatus((prev) => ({ ...prev, connected: false }));
+      }
+    );
 
     return () => {
       active = false;
@@ -801,7 +866,7 @@ export default function App() {
               : prev
           );
         })
-        .catch((err) => console.error('Cloud settings sync failed:', err));
+        .catch(() => {});
     }, 380);
 
     return () => {
@@ -815,6 +880,7 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
+    remindersRef.current = nextList;
     setReminders(nextList);
     await storageAdapter.saveAll(nextList);
   }, []);
@@ -824,6 +890,7 @@ export default function App() {
   remindersRef.current = reminders;
   const deletedRef = useRef<Reminder[]>(deletedReminders);
   deletedRef.current = deletedReminders;
+  const completingIdsRef = useRef<Set<string>>(new Set());
 
   const checkDueReminders = useCallback(() => {
     const currentMs = Date.now();
@@ -865,6 +932,7 @@ export default function App() {
           ...item,
           lastTriggeredAt: effectiveIso,
           updatedAt: new Date(currentMs).toISOString(),
+          syncVersion: item.syncVersion + 1,
         };
         dueItems.push(fired);
         return fired;
@@ -873,13 +941,12 @@ export default function App() {
     });
 
     if (changed && dueItems.length > 0) {
+      remindersRef.current = updated;
       void persistReminders(updated);
       if (user) {
         const device = detectDeviceOrigin();
         dueItems.forEach((fired) => {
-          void upsertCloudReminder(user.uid, fired, device).catch((err) =>
-            console.error('Cloud trigger update failed:', err)
-          );
+          void upsertCloudReminder(user.uid, fired, device).catch(() => {});
         });
       }
       setIsTestPreview(false);
@@ -949,9 +1016,7 @@ export default function App() {
         });
         await persistReminders(nextList);
         if (user && updatedTarget) {
-          void upsertCloudReminder(user.uid, updatedTarget, device).catch((err) =>
-            console.error('Cloud update failed:', err)
-          );
+          void upsertCloudReminder(user.uid, updatedTarget, device).catch(() => {});
         }
         showToast(`Updated "${draft.title}"`);
       } else {
@@ -981,9 +1046,7 @@ export default function App() {
         };
         await persistReminders([created, ...currentList]);
         if (user) {
-          void upsertCloudReminder(user.uid, created, device).catch((err) =>
-            console.error('Cloud create failed:', err)
-          );
+          void upsertCloudReminder(user.uid, created, device).catch(() => {});
         }
         showToast(`Scheduled "${created.title}"`);
       }
@@ -1000,111 +1063,114 @@ export default function App() {
       return;
     }
 
-    const liveItem = remindersRef.current.find((item) => item.id === target.id);
-    if (!liveItem || liveItem.status === 'completed') {
+    if (completingIdsRef.current.has(target.id)) {
       return;
     }
 
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const isRecurring = target.recurrence.frequency !== 'none';
-    const device = detectDeviceOrigin();
-    let updatedItem = null as Reminder | null;
-
-    const nextList = remindersRef.current.map((item) => {
-      if (item.id !== target.id) return item;
-      const nextCompletedCount = item.completedCount + 1;
-
-      if (isRecurring) {
-        const targetCount = item.recurrence.targetCount;
-        const reachedTarget =
-          typeof targetCount === 'number' &&
-          targetCount > 0 &&
-          nextCompletedCount >= targetCount;
-
-        if (!reachedTarget) {
-          const triggerMs = new Date(item.triggerAt).getTime();
-          const snoozeMs = item.snoozedUntil
-            ? new Date(item.snoozedUntil).getTime()
-            : 0;
-          const advanceAfter = new Date(
-            Math.max(
-              now.getTime(),
-              Number.isNaN(triggerMs) ? 0 : triggerMs,
-              Number.isNaN(snoozeMs) ? 0 : snoozeMs
-            )
-          );
-
-          const nextOcc = computeNextUnskippedOccurrence(
-            item.id,
-            item.triggerAt,
-            item.recurrence,
-            advanceAfter,
-            occurrenceExclusions
-          );
-
-          if (nextOcc) {
-            updatedItem = {
-              ...item,
-              triggerAt: nextOcc.toISOString(),
-              status: 'active' as const,
-              snoozedUntil: null,
-              lastTriggeredAt: null,
-              completedCount: nextCompletedCount,
-              updatedAt: nowIso,
-              syncVersion: item.syncVersion + 1,
-              deviceOrigin: device,
-            };
-            return updatedItem;
-          }
-        }
-      }
-
-      updatedItem = {
-        ...item,
-        status: 'completed' as const,
-        snoozedUntil: null,
-        completedCount: nextCompletedCount,
-        updatedAt: nowIso,
-        syncVersion: item.syncVersion + 1,
-        deviceOrigin: device,
-      };
-      return updatedItem;
-    });
-
-    await persistReminders(nextList);
-    if (user && updatedItem) {
-      void upsertCloudReminder(user.uid, updatedItem, device).catch((err) =>
-        console.error('Cloud complete sync failed:', err)
-      );
+    const liveItem = remindersRef.current.find((item) => item.id === target.id);
+    if (!liveItem || liveItem.status === 'completed') {
+      setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
+      return;
     }
+
+    completingIdsRef.current.add(target.id);
     setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
 
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    setActionToast(null);
+    try {
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const isRecurring = target.recurrence.frequency !== 'none';
+      const device = detectDeviceOrigin();
+      let updatedItem = null as Reminder | null;
 
-    const didAdvanceRecurring =
-      isRecurring && updatedItem !== null && updatedItem.status !== 'completed';
-    const nextDateLabel =
-      didAdvanceRecurring && updatedItem
-        ? formatScheduleDateTime(updatedItem.triggerAt)
-        : undefined;
-    setCongratsPopup((prev) => ({
-      title: target.title,
-      isRecurring: didAdvanceRecurring,
-      nextDateLabel,
-      count: prev ? prev.count + 1 : 1,
-    }));
-    if (congratsTimerRef.current !== null) {
-      window.clearTimeout(congratsTimerRef.current);
+      const nextList = remindersRef.current.map((item) => {
+        if (item.id !== target.id) return item;
+        const nextCompletedCount = item.completedCount + 1;
+
+        if (isRecurring) {
+          const targetCount = item.recurrence.targetCount;
+          const reachedTarget =
+            typeof targetCount === 'number' &&
+            targetCount > 0 &&
+            nextCompletedCount >= targetCount;
+
+          if (!reachedTarget) {
+            const advanceAfter = getCompletionAdvanceAfterDate(
+              item.triggerAt,
+              item.snoozedUntil,
+              now
+            );
+
+            const nextOcc = computeNextUnskippedOccurrence(
+              item.id,
+              item.triggerAt,
+              item.recurrence,
+              advanceAfter,
+              occurrenceExclusions
+            );
+
+            if (nextOcc) {
+              updatedItem = {
+                ...item,
+                triggerAt: nextOcc.toISOString(),
+                status: 'active' as const,
+                snoozedUntil: null,
+                lastTriggeredAt: null,
+                completedCount: nextCompletedCount,
+                updatedAt: nowIso,
+                syncVersion: item.syncVersion + 1,
+                deviceOrigin: device,
+              };
+              return updatedItem;
+            }
+          }
+        }
+
+        updatedItem = {
+          ...item,
+          status: 'completed' as const,
+          snoozedUntil: null,
+          completedCount: nextCompletedCount,
+          updatedAt: nowIso,
+          syncVersion: item.syncVersion + 1,
+          deviceOrigin: device,
+        };
+        return updatedItem;
+      });
+
+      await persistReminders(nextList);
+      if (user && updatedItem) {
+        void upsertCloudReminder(user.uid, updatedItem, device).catch(() => {});
+      }
+
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      setActionToast(null);
+
+      const didAdvanceRecurring =
+        isRecurring && updatedItem !== null && updatedItem.status !== 'completed';
+      const nextDateLabel =
+        didAdvanceRecurring && updatedItem
+          ? formatScheduleDateTime(updatedItem.triggerAt)
+          : undefined;
+      setCongratsPopup((prev) => ({
+        title: target.title,
+        isRecurring: didAdvanceRecurring,
+        nextDateLabel,
+        count: prev ? prev.count + 1 : 1,
+      }));
+      if (congratsTimerRef.current !== null) {
+        window.clearTimeout(congratsTimerRef.current);
+      }
+      congratsTimerRef.current = window.setTimeout(() => {
+        setCongratsPopup(null);
+        congratsTimerRef.current = null;
+      }, 4200);
+    } finally {
+      completingIdsRef.current.delete(target.id);
     }
-    congratsTimerRef.current = window.setTimeout(() => {
-      setCongratsPopup(null);
-      congratsTimerRef.current = null;
-    }, 4200);
   };
 
   const handleReactivateReminder = async (target: Reminder) => {
@@ -1132,13 +1198,12 @@ export default function App() {
     });
     await persistReminders(nextList);
     if (user && updatedItem) {
-      void upsertCloudReminder(user.uid, updatedItem, device).catch((err) =>
-        console.error('Cloud reactivate sync failed:', err)
-      );
+      void upsertCloudReminder(user.uid, updatedItem, device).catch(() => {});
     }
   };
 
   const handleSnoozeReminder = async (target: Reminder, minutes: number) => {
+    setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
     const snoozeIso = new Date(Date.now() + minutes * 60000).toISOString();
     const nowIso = new Date().toISOString();
     const device = detectDeviceOrigin();
@@ -1159,11 +1224,8 @@ export default function App() {
     });
     await persistReminders(nextList);
     if (user && updatedItem) {
-      void upsertCloudReminder(user.uid, updatedItem, device).catch((err) =>
-        console.error('Cloud snooze sync failed:', err)
-      );
+      void upsertCloudReminder(user.uid, updatedItem, device).catch(() => {});
     }
-    setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
     showToast(`Snoozed "${target.title}" for ${minutes >= 60 ? '1 hour' : `${minutes}m`}`);
   };
 
@@ -1188,7 +1250,7 @@ export default function App() {
       ]);
       if (user) {
         void upsertCloudReminder(user.uid, deletedItem, detectDeviceOrigin()).catch(
-          (err) => console.error('Cloud soft-delete sync failed:', err)
+          () => {}
         );
       }
       showToast(`Moved "${target.title}" to Recently Deleted`, deletedItem);
@@ -1267,9 +1329,7 @@ export default function App() {
 
     await persistReminders(nextList);
     if (user && updatedItem) {
-      void upsertCloudReminder(user.uid, updatedItem, device).catch((err) =>
-        console.error('Cloud single-occurrence delete sync failed:', err)
-      );
+      void upsertCloudReminder(user.uid, updatedItem, device).catch(() => {});
     }
     setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
     showToast(
@@ -1324,7 +1384,7 @@ export default function App() {
       const restored = active.find((r) => r.id === target.id);
       if (restored) {
         void upsertCloudReminder(user.uid, restored, detectDeviceOrigin()).catch(
-          (err) => console.error('Cloud restore sync failed:', err)
+          () => {}
         );
       }
     }
@@ -1341,9 +1401,7 @@ export default function App() {
       saveOccurrenceExclusions(nextExclusions);
     }
     if (user) {
-      void deleteCloudReminder(user.uid, target.id).catch((err) =>
-        console.error('Cloud permanent delete failed:', err)
-      );
+      void deleteCloudReminder(user.uid, target.id).catch(() => {});
     }
     showToast(`Permanently deleted "${target.title}"`);
   };
@@ -1364,9 +1422,7 @@ export default function App() {
     if (user && idsToPurge.length > 0) {
       await Promise.all(
         idsToPurge.map((id) =>
-          deleteCloudReminder(user.uid, id).catch((err) =>
-            console.error('Cloud clear-deleted failed:', err)
-          )
+          deleteCloudReminder(user.uid, id).catch(() => {})
         )
       );
     }
@@ -1522,16 +1578,8 @@ export default function App() {
       )
     : null;
 
-  const weeklyCount = activeReminders.filter(
-    (r) => r.recurrence.frequency === 'weekly'
-  ).length;
-  const monthlyCount = activeReminders.filter(
-    (r) => r.recurrence.frequency === 'monthly'
-  ).length;
-
   const rightOverviewCard = (
     <motion.div
-      ref={cardRef}
       onClick={handleClick}
       animate={tiltStyle}
       transition={{ type: 'spring', stiffness: 220, damping: 22 }}
@@ -1885,7 +1933,6 @@ export default function App() {
                       }
                       return { added: res.added, updated: res.updated };
                     }}
-                    onOpenAuth={() => setAuthModalOpen(true)}
                     onClearLocalData={async () => {
                       if (user) {
                         await signOut();
@@ -2051,8 +2098,6 @@ export default function App() {
                     >
                       <WelcomeGreetingCard
                         user={user}
-                        avatarUrl={avatarUrl}
-                        onOpenAvatarPicker={() => setAvatarModalOpen(true)}
                         activeCount={activeReminders.length}
                         nextReminderTitle={nextReminder?.title ?? null}
                         nextCountdownLabel={nextCountdown?.label ?? null}
@@ -2268,7 +2313,7 @@ export default function App() {
         }}
         onSave={handleSaveComposer}
         onDeleteEvent={(reminderId) => {
-          const target = reminders.find((r) => r.id === reminderId);
+          const target = remindersRef.current.find((r) => r.id === reminderId);
           setComposerOpen(false);
           setComposerDraft(null);
           if (target) {
@@ -2276,7 +2321,7 @@ export default function App() {
           }
         }}
         onDeleteRepeatingUpcoming={(reminderId) => {
-          const target = reminders.find((r) => r.id === reminderId);
+          const target = remindersRef.current.find((r) => r.id === reminderId);
           setComposerOpen(false);
           setComposerDraft(null);
           if (target) {
@@ -2305,6 +2350,7 @@ export default function App() {
         isTestPreview={isTestPreview}
         notificationTheme={resolvedNotificationTheme}
         defaultSnoozeMinutes={preferences.defaultSnoozeMinutes}
+        occurrenceExclusions={occurrenceExclusions}
         onComplete={handleCompleteReminder}
         onSnooze={handleSnoozeReminder}
         onDismiss={handleDismissAlert}

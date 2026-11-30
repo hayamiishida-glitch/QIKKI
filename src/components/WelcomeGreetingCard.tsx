@@ -2,13 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@firebase/auth';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Sun, Sunrise, Moon } from 'lucide-react';
-import { UserAvatar } from './UserAvatar';
 import type { LocalizedHoliday } from '../services/holidayService';
 
 interface WelcomeGreetingCardProps {
   user: User | null;
-  avatarUrl?: string | null;
-  onOpenAvatarPicker?: () => void;
   activeCount: number;
   nextReminderTitle?: string | null;
   nextCountdownLabel?: string | null;
@@ -53,8 +50,6 @@ function pickRandomMessageIndex(excludeIndex: number | null): number {
 
 export const WelcomeGreetingCard: React.FC<WelcomeGreetingCardProps> = ({
   user,
-  avatarUrl,
-  onOpenAvatarPicker,
   activeCount,
   nextReminderTitle,
   nextCountdownLabel,

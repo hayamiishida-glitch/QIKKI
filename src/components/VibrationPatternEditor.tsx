@@ -25,16 +25,28 @@ export const VibrationPatternEditor: React.FC<VibrationPatternEditorProps> = ({
   >([]);
   const pressStartRef = useRef<number | null>(null);
   const stopTestRef = useRef<(() => void) | null>(null);
+  const testEndTimerRef = useRef<number | null>(null);
+
+  const clearTestTimer = () => {
+    if (testEndTimerRef.current !== null) {
+      window.clearTimeout(testEndTimerRef.current);
+      testEndTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     return () => {
+      clearTestTimer();
       stopTestRef.current?.();
     };
   }, []);
 
   const handleSelectPreset = (preset: VibrationConfig) => {
+    clearTestTimer();
     stopTestRef.current?.();
     setIsTesting(false);
+    setIsPulsingNow(false);
+    setActiveStepIndex(-1);
     onChange({
       presetId: preset.presetId,
       label: preset.label,
@@ -44,6 +56,7 @@ export const VibrationPatternEditor: React.FC<VibrationPatternEditorProps> = ({
 
   const handleTest = () => {
     if (isTesting) {
+      clearTestTimer();
       stopTestRef.current?.();
       setIsTesting(false);
       setIsPulsingNow(false);
@@ -53,6 +66,7 @@ export const VibrationPatternEditor: React.FC<VibrationPatternEditorProps> = ({
 
     if (value.pattern.length === 0) return;
 
+    clearTestTimer();
     setIsTesting(true);
     const totalMs = value.pattern.reduce((a, b) => a + Math.max(20, b), 0);
 
@@ -64,7 +78,8 @@ export const VibrationPatternEditor: React.FC<VibrationPatternEditorProps> = ({
       }
     );
 
-    window.setTimeout(() => {
+    testEndTimerRef.current = window.setTimeout(() => {
+      testEndTimerRef.current = null;
       setIsTesting(false);
       setIsPulsingNow(false);
       setActiveStepIndex(-1);

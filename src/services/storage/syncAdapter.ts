@@ -18,6 +18,18 @@ const LS_PURGED_IDS_KEY = 'qikki_purged_ids_v1';
 const LS_SYNC_CONFIG_KEY = 'cadence_sync_config_v1';
 const LS_WORKSPACE_KEY = 'qikki_workspace_id_v1';
 
+export function isNativeCapacitorRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (
+    window as unknown as {
+      Capacitor?: { isNativePlatform?: () => boolean };
+    }
+  ).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  const proto = window.location?.protocol || '';
+  return proto === 'capacitor:' || proto === 'file:';
+}
+
 export function detectDeviceOrigin(): string {
   if (typeof navigator === 'undefined') return 'Desktop';
   const ua = navigator.userAgent;
@@ -563,13 +575,19 @@ class LocalFirstSyncAdapter implements StorageSyncAdapter {
     return next;
   }
 
-  private getTargetEndpoint(): string {
+  private getTargetEndpoint(): string | null {
     const custom = this.readSyncConfig().endpointUrl.trim();
-    return custom || '/api/sync';
+    if (custom) return custom;
+    if (isNativeCapacitorRuntime()) return null;
+    return '/api/sync';
   }
 
   private async runQuietSync(): Promise<boolean> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return false;
+    }
+    const endpoint = this.getTargetEndpoint();
+    if (!endpoint) {
       return false;
     }
     if (this.isFlushing) return false;
@@ -578,9 +596,7 @@ class LocalFirstSyncAdapter implements StorageSyncAdapter {
     try {
       const localRaw = await this.loadAllRaw();
       const purgedIdsArr = this.getPurgedIds();
-      const purgedSet = new Set(purgedIdsArr);
       const workspaceId = getOrCreateWorkspaceId();
-      const endpoint = this.getTargetEndpoint();
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -603,15 +619,17 @@ class LocalFirstSyncAdapter implements StorageSyncAdapter {
       };
 
       if (Array.isArray(data.reminders)) {
+        const latestLocalRaw = await this.loadAllRaw();
+        const latestPurgedSet = new Set(this.getPurgedIds());
         const mergedRaw = this.mergeRawLists(
-          localRaw,
+          latestLocalRaw,
           data.reminders,
-          purgedSet,
+          latestPurgedSet,
           Date.now()
         );
         await this.writeLocalRaw(mergedRaw);
 
-        const localSig = localRaw
+        const localSig = latestLocalRaw
           .map((r) => `${r.id}:${r.updatedAt}:${r.syncVersion}:${r.deletedAt || ''}`)
           .sort()
           .join('|');
@@ -674,11 +692,13 @@ class LocalFirstSyncAdapter implements StorageSyncAdapter {
 
     const handlePageHide = () => {
       if (!navigator.onLine) return;
+      const endpoint = this.getTargetEndpoint();
+      if (!endpoint) return;
       void this.hasDirtyOutbox().then((dirty) => {
         if (!dirty) return;
         void this.loadAllRaw().then((localRaw) => {
           try {
-            fetch(this.getTargetEndpoint(), {
+            fetch(endpoint, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               keepalive: true,
@@ -725,6 +745,13 @@ class LocalFirstSyncAdapter implements StorageSyncAdapter {
   async syncWithRemote(
     reminders: Reminder[]
   ): Promise<{ syncedAt: string; status: 'ok' | 'local-only' | 'error'; message: string }> {
+    if (!this.getTargetEndpoint()) {
+      return {
+        syncedAt: new Date().toISOString(),
+        status: 'local-only',
+        message: 'Local storage active on this device. Sign in to sync via Cloud Firestore.',
+      };
+    }
     const ok = await this.runQuietSync();
     if (ok) {
       return {

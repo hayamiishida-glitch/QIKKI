@@ -58,7 +58,7 @@
         // 2. Silence Vite HMR websocket reconnection attempts in AI Studio cloud proxy
         if (typeof window !== 'undefined' && window.WebSocket) {
           var NativeWS = window.WebSocket;
-          window.WebSocket = function (url, protocols) {
+          var PatchedWS = function (url, protocols) {
             if (
               typeof url === 'string' &&
               (url.indexOf('5173') !== -1 ||
@@ -66,7 +66,20 @@
                 url.indexOf('vite-hmr') !== -1)
             ) {
               return {
+                url: url,
                 readyState: 3,
+                bufferedAmount: 0,
+                extensions: '',
+                protocol: '',
+                binaryType: 'blob',
+                CONNECTING: 0,
+                OPEN: 1,
+                CLOSING: 2,
+                CLOSED: 3,
+                onopen: null,
+                onmessage: null,
+                onerror: null,
+                onclose: null,
                 close: function () {},
                 send: function () {},
                 addEventListener: function () {},
@@ -76,9 +89,16 @@
                 },
               };
             }
-            return new NativeWS(url, protocols);
+            return protocols !== undefined
+              ? new NativeWS(url, protocols)
+              : new NativeWS(url);
           };
-          window.WebSocket.prototype = NativeWS.prototype;
+          PatchedWS.CONNECTING = NativeWS.CONNECTING ?? 0;
+          PatchedWS.OPEN = NativeWS.OPEN ?? 1;
+          PatchedWS.CLOSING = NativeWS.CLOSING ?? 2;
+          PatchedWS.CLOSED = NativeWS.CLOSED ?? 3;
+          PatchedWS.prototype = NativeWS.prototype;
+          window.WebSocket = PatchedWS;
         }
       })();
     </script>
