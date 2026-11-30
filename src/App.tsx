@@ -43,6 +43,7 @@ import {
   isDesktopApp,
   isEmbeddedIframe,
   requestNotificationPermission,
+  wasLaunchedAtStartup,
   type NotificationPermissionState,
 } from './services/notificationService';
 import {
@@ -181,17 +182,24 @@ export default function App() {
   const [deletedReminders, setDeletedReminders] = useState<Reminder[]>(
     () => initialSnap?.deleted ?? []
   );
+  const [launchedAtStartup] = useState(() => wasLaunchedAtStartup());
   const [isLoaded, setIsLoaded] = useState(() => initialSnap !== null);
-  const [splashMinElapsed, setSplashMinElapsed] = useState(false);
+  const [splashMinElapsed, setSplashMinElapsed] = useState(
+    () => launchedAtStartup
+  );
 
   useEffect(() => {
+    if (launchedAtStartup) {
+      setSplashMinElapsed(true);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setSplashMinElapsed(true);
     }, 5000);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [launchedAtStartup]);
 
-  const showSplash = !isLoaded || !splashMinElapsed;
+  const showSplash = !launchedAtStartup && (!isLoaded || !splashMinElapsed);
 
   const [activeTab, setActiveTab] = useState<NavTab>('upcoming');
   const [historySubView, setHistorySubView] = useState<'completed' | 'deleted'>('completed');
@@ -1714,13 +1722,17 @@ export default function App() {
       <QikkiStartupSplash isVisible={showSplash} />
       <AmbientDarkBackdrop theme={appTheme} />
       <motion.div
-        initial={{ opacity: 0 }}
+        initial={launchedAtStartup ? false : { opacity: 0 }}
         animate={{ opacity: showSplash ? 0 : 1 }}
-        transition={{
-          duration: 1.2,
-          delay: showSplash ? 0 : 0.2,
-          ease: [0.16, 1, 0.3, 1],
-        }}
+        transition={
+          launchedAtStartup
+            ? { duration: 0 }
+            : {
+                duration: 1.2,
+                delay: showSplash ? 0 : 0.2,
+                ease: [0.16, 1, 0.3, 1],
+              }
+        }
         className={showSplash ? 'pointer-events-none' : undefined}
       >
       {!webMinimized && (

@@ -23,6 +23,7 @@ export interface DesktopPrefsState {
   startMinimized: boolean;
   minimizeToTray: boolean;
   isPackaged: boolean;
+  launchedAtStartup?: boolean;
 }
 
 declare global {
@@ -31,6 +32,7 @@ declare global {
       isDesktop?: boolean;
       platform?: 'darwin' | 'win32' | 'linux' | string;
       storeChannel?: 'direct' | 'ms-store' | 'mas';
+      launchedAtStartup?: boolean;
       notify?: (payload: {
         title: string;
         body: string;
@@ -64,6 +66,11 @@ declare global {
 
 export function isDesktopApp(): boolean {
   return typeof window !== 'undefined' && Boolean(window.qikkiDesktop?.isDesktop);
+}
+
+export function wasLaunchedAtStartup(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.qikkiDesktop?.launchedAtStartup);
 }
 
 export function isEmbeddedIframe(): boolean {
@@ -166,7 +173,7 @@ export async function dispatchSystemNotification(
     icon: iconUrl,
     badge: iconUrl,
     tag: uniqueTag,
-    requireInteraction: true,
+    requireInteraction: false,
     silent: reminder.sound.presetId === 'silent',
   };
 
@@ -177,6 +184,15 @@ export async function dispatchSystemNotification(
       window.focus();
       notif.close();
     };
+    // Auto-dismiss the system notification banner when the event duration has elapsed (~7.5s)
+    window.setTimeout(() => {
+      try {
+        notif.close();
+      } catch {
+        // Ignore
+      }
+    }, 7500);
+
     return {
       ok: true,
       channel: 'web-notification',
@@ -199,6 +215,14 @@ export async function dispatchSystemNotification(
               : undefined,
         };
         await reg.showNotification(reminder.title, swOptions);
+
+        // Auto-dismiss service-worker notification when the event is over
+        window.setTimeout(() => {
+          reg.getNotifications({ tag: uniqueTag }).then((notifications) => {
+            notifications.forEach((n) => n.close());
+          }).catch(() => {});
+        }, 7500);
+
         return {
           ok: true,
           channel: 'service-worker',

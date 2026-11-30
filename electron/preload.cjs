@@ -1,9 +1,22 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+const launchContext = (() => {
+  try {
+    return (
+      ipcRenderer.sendSync('qikki:get-launch-context-sync') || {
+        launchedAtStartup: false,
+      }
+    );
+  } catch {
+    return { launchedAtStartup: false };
+  }
+})();
+
 contextBridge.exposeInMainWorld('qikkiDesktop', {
   isDesktop: true,
   platform: process.platform,
   storeChannel: process.mas ? 'mas' : process.windowsStore ? 'ms-store' : 'direct',
+  launchedAtStartup: Boolean(launchContext.launchedAtStartup),
   notify: (payload) => ipcRenderer.invoke('qikki:notify', payload),
   minimizeWindow: () => ipcRenderer.invoke('qikki:window-minimize'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('qikki:window-toggle-maximize'),

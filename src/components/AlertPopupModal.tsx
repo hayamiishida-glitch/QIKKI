@@ -11,9 +11,14 @@ import {
   getRecurrenceProgress,
 } from '../utils/recurrence';
 import type { OccurrenceExclusions } from '../utils/occurrenceExclusions';
-import { getSoundName, playReminderSound } from '../services/soundEngine';
+import {
+  getSoundDurationMs,
+  getSoundName,
+  playReminderSound,
+} from '../services/soundEngine';
 import {
   formatVibrationSummary,
+  getVibrationDurationMs,
   triggerVibrationPattern,
 } from '../services/vibrationEngine';
 
@@ -43,6 +48,25 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
   const stopAudioRef = useRef<(() => void) | null>(null);
   const stopVibRef = useRef<(() => void) | null>(null);
 
+  // Compute the total alert event cue duration (sound playback + vibration pattern)
+  const cueDurationMs = activeReminder
+    ? Math.max(
+        getSoundDurationMs(
+          activeReminder.sound.presetId,
+          activeReminder.sound.repeatCount
+        ),
+        getVibrationDurationMs(activeReminder.vibration.pattern)
+      )
+    : 0;
+
+  // Total event presentation duration: cue duration + visual display reading time, minimum 7500ms
+  const totalEventDurationMs = Math.max(cueDurationMs + 3200, 7500);
+
+  const [remainingMs, setRemainingMs] = useState(totalEventDurationMs);
+  const [isHoveredOrFocused, setIsHoveredOrFocused] = useState(false);
+  const [isManuallyPaused, setIsManuallyPaused] = useState(false);
+  const isTimerPaused = isHoveredOrFocused || isManuallyPaused;
+
   const replayCue = (reminder: Reminder) => {
     stopAudioRef.current?.();
     stopVibRef.current?.();
@@ -63,6 +87,7 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
     }
   };
 
+  // Re-trigger sound/vib and reset auto-dismiss countdown whenever the active reminder changes
   useEffect(() => {
     if (!activeReminder) {
       stopAudioRef.current?.();
@@ -71,6 +96,8 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
       return;
     }
 
+    setRemainingMs(totalEventDurationMs);
+    setIsManuallyPaused(false);
     replayCue(activeReminder);
 
     return () => {
@@ -78,7 +105,36 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
       stopVibRef.current?.();
       setIsVibrating(false);
     };
-  }, [activeReminder?.id, isTestPreview]);
+  }, [activeReminder?.id, isTestPreview, totalEventDurationMs]);
+
+  // Auto-dismiss countdown timer: automatically closes the reminder event once its duration is over
+  useEffect(() => {
+    if (!activeReminder || isTimerPaused) return;
+
+    const intervalMs = 60;
+    const interval = window.setInterval(() => {
+      setRemainingMs((prev) => {
+        const next = prev - intervalMs;
+        if (next <= 0) {
+          window.clearInterval(interval);
+          onDismiss(activeReminder);
+          return 0;
+        }
+        return next;
+      });
+    }, intervalMs);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [activeReminder, isTimerPaused, onDismiss]);
+
+  const handleReplayCue = () => {
+    if (!activeReminder) return;
+    setRemainingMs(totalEventDurationMs);
+    setIsManuallyPaused(false);
+    replayCue(activeReminder);
+  };
 
   const isRecurring = activeReminder
     ? activeReminder.recurrence.frequency !== 'none'
@@ -138,6 +194,14 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
               scale: 0.975,
               transition: { duration: 0.14, ease: [0.2, 0, 0, 1] },
             }}
+            onMouseEnter={() => setIsHoveredOrFocused(true)}
+            onMouseLeave={() => setIsHoveredOrFocused(false)}
+            onFocus={() => setIsHoveredOrFocused(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsHoveredOrFocused(false);
+              }
+            }}
             className={`relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl border backdrop-blur-[28px] backdrop-saturate-[185%] transition-shadow duration-300 ${
               isDark
                 ? 'border-white/20 bg-slate-900/60 text-slate-100 shadow-[0_28px_70px_-14px_rgba(0,0,0,0.78),inset_0_1.5px_0_rgba(255,255,255,0.24)]'
@@ -176,13 +240,13 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.24, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-              className={`relative flex items-center justify-between border-b px-4 py-3.5 sm:px-6 sm:py-4 ${
+              className={`relative flex items-center justify-between border-b px-4 py-3 sm:px-6 sm:py-3.5 ${
                 isDark ? 'border-white/10' : 'border-slate-900/[0.06]'
               }`}
             >
               <div className="flex items-center gap-2.5">
                 <span
-                  className={`flex h-7 w-7 items-center justify-center rounded-xl backdrop-blur-md transition-colors duration-300 ${
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl backdrop-blur-md transition-colors duration-300 ${
                     isDark
                       ? isVibrating
                         ? 'bg-blue-500/30 text-blue-200 ring-1 ring-blue-400/40'
@@ -194,20 +258,47 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
                 >
                   <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                 </span>
-                <span
-                  className={`text-xs font-semibold tracking-tight ${
-                    isDark ? 'text-slate-200' : 'text-slate-800'
-                  }`}
-                >
-                  {isTestPreview ? 'Alert Preview' : 'Reminder Due'}
-                  {queue.length > 1 ? ` · 1 of ${queue.length}` : ''}
-                </span>
+                <div className="flex flex-col">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <span
+                      className={`text-xs font-semibold tracking-tight ${
+                        isDark ? 'text-slate-200' : 'text-slate-800'
+                      }`}
+                    >
+                      {isTestPreview ? 'Alert Preview' : 'Reminder Due'}
+                      {queue.length > 1 ? ` · 1 of ${queue.length}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsManuallyPaused((prev) => !prev)}
+                      title={
+                        isTimerPaused
+                          ? 'Click to resume auto-dismiss countdown'
+                          : 'Click to pause auto-dismiss'
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium tracking-tight transition-colors ${
+                        isTimerPaused
+                          ? 'bg-amber-500/20 text-amber-700 dark:bg-amber-500/25 dark:text-amber-200 ring-1 ring-amber-500/30'
+                          : isDark
+                            ? 'bg-white/10 text-slate-300 hover:bg-white/15'
+                            : 'bg-slate-900/[0.06] text-slate-600 hover:bg-slate-900/[0.1]'
+                      }`}
+                    >
+                      <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>
+                        {isTimerPaused
+                          ? 'Paused'
+                          : `Auto-dismiss in ${Math.max(1, Math.ceil(remainingMs / 1000))}s`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => replayCue(activeReminder)}
+                  onClick={handleReplayCue}
                   title="Replay sound and vibration"
                   className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                     isDark
@@ -232,6 +323,31 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
                 </button>
               </div>
             </motion.div>
+
+            {/* Fluid Event Auto-Dismiss Progress Bar */}
+            <div
+              className={`relative h-1 w-full overflow-hidden ${
+                isDark ? 'bg-white/[0.06]' : 'bg-slate-900/[0.05]'
+              }`}
+              role="progressbar"
+              aria-label="Event duration countdown"
+              aria-valuenow={Math.round(remainingMs)}
+              aria-valuemin={0}
+              aria-valuemax={totalEventDurationMs}
+            >
+              <div
+                style={{
+                  transform: `scaleX(${Math.max(0, Math.min(1, remainingMs / totalEventDurationMs))})`,
+                }}
+                className={`h-full w-full origin-left transition-transform duration-75 ease-linear ${
+                  isTimerPaused
+                    ? 'bg-amber-400 dark:bg-amber-300'
+                    : isDark
+                      ? 'bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 shadow-[0_0_10px_rgba(56,189,248,0.5)]'
+                      : 'bg-gradient-to-r from-blue-600 via-indigo-500 to-sky-500 shadow-[0_0_8px_rgba(37,99,235,0.3)]'
+                }`}
+              />
+            </div>
 
             {/* Body */}
             <motion.div

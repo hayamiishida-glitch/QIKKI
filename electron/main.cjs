@@ -374,6 +374,7 @@ let distAssetCache = null;
 let authSessionConfigured = false;
 let pendingDesktopAuth = null;
 let pendingBrowserAuth = null;
+let launchedAtStartup = false;
 
 function showMainWindowFromBackground() {
   if (process.platform === 'darwin' && app.dock) {
@@ -422,20 +423,171 @@ function getDesktopPrefsPath() {
   return path.join(app.getPath('userData'), 'qikki-desktop-prefs.json');
 }
 
+function getStartupLaunchExecutablePath() {
+  if (process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_FILE) {
+    return process.env.PORTABLE_EXECUTABLE_FILE;
+  }
+  return process.execPath;
+}
+
+function getLoginArgs(startMinimized) {
+  return startMinimized ? ['--startup', '--hidden'] : ['--startup'];
+}
+
+function applyLoginItemSettings(openAtLogin, openAsHidden) {
+  try {
+    const enabled = Boolean(openAtLogin);
+    const hidden = Boolean(openAsHidden);
+    if (process.platform === 'darwin') {
+      app.setLoginItemSettings({
+        openAtLogin: enabled,
+        openAsHidden: hidden,
+      });
+      return;
+    }
+
+    const execPath = getStartupLaunchExecutablePath();
+    if (!enabled) {
+      app.setLoginItemSettings({
+        openAtLogin: false,
+        openAsHidden: false,
+        path: execPath,
+        args: [],
+      });
+      return;
+    }
+
+    app.setLoginItemSettings({
+      openAtLogin: true,
+      openAsHidden: hidden,
+      path: execPath,
+      args: getLoginArgs(hidden),
+    });
+  } catch {
+    // Ignore if platform login items unavailable in dev shell
+  }
+}
+
+function isLoginItemEnabledInOS() {
+  if (process.platform === 'darwin') {
+    try {
+      return Boolean(app.getLoginItemSettings()?.openAtLogin);
+    } catch {
+      return false;
+    }
+  }
+
+  const execPath = getStartupLaunchExecutablePath();
+  const argVariants = [
+    ['--startup', '--hidden'],
+    ['--startup'],
+    ['--hidden'],
+    [],
+  ];
+  for (const args of argVariants) {
+    try {
+      const settings = app.getLoginItemSettings({ path: execPath, args });
+      if (settings?.openAtLogin && settings?.executableWillLaunchAtLogin !== false) {
+        return true;
+      }
+    } catch {
+      // Try next variant
+    }
+  }
+  try {
+    const fallback = app.getLoginItemSettings();
+    return Boolean(
+      fallback?.openAtLogin && fallback?.executableWillLaunchAtLogin !== false
+    );
+  } catch {
+    return false;
+  }
+}
+
+function detectLaunchedAtStartup() {
+  if (
+    process.argv.includes('--startup') ||
+    process.argv.includes('--autostart') ||
+    process.argv.includes('--hidden') ||
+    process.argv.includes('--minimized')
+  ) {
+    return true;
+  }
+  try {
+    const defaultLogin = app.getLoginItemSettings();
+    if (defaultLogin?.wasOpenedAtLogin || defaultLogin?.wasOpenedAsHidden) {
+      return true;
+    }
+    if (process.platform === 'win32') {
+      const execPath = getStartupLaunchExecutablePath();
+      for (const args of [
+        ['--startup', '--hidden'],
+        ['--startup'],
+        ['--hidden'],
+      ]) {
+        const info = app.getLoginItemSettings({ path: execPath, args });
+        if (info?.wasOpenedAtLogin || info?.wasOpenedAsHidden) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Ignore unsupported platform query
+  }
+  return false;
+}
+
+function migrateLegacyLoginItemArgs() {
+  if (!app.isPackaged || process.platform === 'darwin') return;
+  try {
+    const execPath = getStartupLaunchExecutablePath();
+    const prefs = readDesktopPrefsFile();
+    const hasNew =
+      app.getLoginItemSettings({ path: execPath, args: ['--startup', '--hidden'] })?.openAtLogin ||
+      app.getLoginItemSettings({ path: execPath, args: ['--startup'] })?.openAtLogin;
+    if (hasNew) return;
+
+    const hasOld =
+      app.getLoginItemSettings({ path: execPath, args: ['--hidden'] })?.openAtLogin ||
+      app.getLoginItemSettings({ path: execPath, args: [] })?.openAtLogin ||
+      app.getLoginItemSettings()?.openAtLogin;
+
+    if (hasOld) {
+      applyLoginItemSettings(true, Boolean(prefs.startMinimized));
+    }
+  } catch {
+    // Ignore migration failure
+  }
+}
+
 function readDesktopPrefsFile() {
   try {
     const prefsPath = getDesktopPrefsPath();
     if (!fs.existsSync(prefsPath)) {
-      return { startMinimized: false, minimizeToTray: true, autoDownload: true };
+      return {
+        launchAtStartup: false,
+        startMinimized: false,
+        minimizeToTray: true,
+        autoDownload: true,
+      };
     }
     const parsed = JSON.parse(fs.readFileSync(prefsPath, 'utf-8'));
     return {
+      launchAtStartup:
+        typeof parsed?.launchAtStartup === 'boolean'
+          ? parsed.launchAtStartup
+          : undefined,
       startMinimized: Boolean(parsed?.startMinimized),
       minimizeToTray: parsed?.minimizeToTray !== false,
       autoDownload: parsed?.autoDownload !== false,
     };
   } catch {
-    return { startMinimized: false, minimizeToTray: true, autoDownload: true };
+    return {
+      launchAtStartup: false,
+      startMinimized: false,
+      minimizeToTray: true,
+      autoDownload: true,
+    };
   }
 }
 
@@ -454,23 +606,18 @@ function writeDesktopPrefsFile(next) {
 
 function getDesktopStartupStatus() {
   const saved = readDesktopPrefsFile();
-  let launchAtStartup = false;
-  try {
-    const withHiddenArgs = app.getLoginItemSettings({
-      args: ['--hidden'],
-    });
-    const defaultLogin = app.getLoginItemSettings();
-    launchAtStartup = Boolean(
-      withHiddenArgs?.openAtLogin || defaultLogin?.openAtLogin
-    );
-  } catch {
-    launchAtStartup = false;
-  }
+  const osEnabled = isLoginItemEnabledInOS();
+  const launchAtStartup = app.isPackaged
+    ? osEnabled
+    : typeof saved.launchAtStartup === 'boolean'
+      ? saved.launchAtStartup
+      : osEnabled;
   return {
     launchAtStartup,
     startMinimized: saved.startMinimized,
     minimizeToTray: saved.minimizeToTray,
     isPackaged: Boolean(app.isPackaged),
+    launchedAtStartup: Boolean(launchedAtStartup),
   };
 }
 
@@ -1059,19 +1206,11 @@ function refreshTrayMenu() {
         const current = getDesktopStartupStatus();
         writeDesktopPrefsFile({
           ...existing,
+          launchAtStartup: current.launchAtStartup,
           startMinimized: nextStartMinimized,
           minimizeToTray: current.minimizeToTray,
         });
-        try {
-          app.setLoginItemSettings({
-            openAtLogin: current.launchAtStartup,
-            openAsHidden: nextStartMinimized,
-            path: process.execPath,
-            args: nextStartMinimized ? ['--hidden'] : [],
-          });
-        } catch {
-          // Ignore if unavailable
-        }
+        applyLoginItemSettings(current.launchAtStartup, nextStartMinimized);
         refreshTrayMenu();
       },
     },
@@ -1132,7 +1271,7 @@ async function createWindow() {
     // Ignore unsupported platform query
   }
   const startHidden = Boolean(
-    tray && (desktopPrefs.startMinimized || openedHidden)
+    tray && (openedHidden || (launchedAtStartup && desktopPrefs.startMinimized))
   );
 
   mainWindow = new BrowserWindow({
@@ -1515,6 +1654,9 @@ app.commandLine.appendSwitch(
 );
 
 app.whenReady().then(async () => {
+  launchedAtStartup = detectLaunchedAtStartup();
+  migrateLegacyLoginItemArgs();
+
   setMacDockIcon();
   setupMacApplicationMenu();
 
@@ -1551,6 +1693,12 @@ app.whenReady().then(async () => {
     callback({ responseHeaders: headers });
   });
 
+  ipcMain.on('qikki:get-launch-context-sync', (event) => {
+    event.returnValue = {
+      launchedAtStartup: Boolean(launchedAtStartup),
+    };
+  });
+
   ipcMain.handle('qikki:get-desktop-prefs', () => {
     return getDesktopStartupStatus();
   });
@@ -1573,21 +1721,12 @@ app.whenReady().then(async () => {
     const existing = readDesktopPrefsFile();
     writeDesktopPrefsFile({
       ...existing,
+      launchAtStartup: nextLaunchAtStartup,
       startMinimized: nextStartMinimized,
       minimizeToTray: nextMinimizeToTray,
     });
     refreshTrayMenu();
-
-    try {
-      app.setLoginItemSettings({
-        openAtLogin: nextLaunchAtStartup,
-        openAsHidden: nextStartMinimized,
-        path: process.execPath,
-        args: nextStartMinimized ? ['--hidden'] : [],
-      });
-    } catch {
-      // Ignore if platform login items unavailable in dev shell
-    }
+    applyLoginItemSettings(nextLaunchAtStartup, nextStartMinimized);
 
     return getDesktopStartupStatus();
   });
@@ -1662,16 +1801,7 @@ app.whenReady().then(async () => {
       if (fs.existsSync(prefsPath)) {
         fs.unlinkSync(prefsPath);
       }
-      try {
-        app.setLoginItemSettings({
-          openAtLogin: false,
-          openAsHidden: false,
-          path: process.execPath,
-          args: [],
-        });
-      } catch {
-        // Ignore if unavailable
-      }
+      applyLoginItemSettings(false, false);
       await session.defaultSession.clearStorageData({
         storages: ['localstorage', 'indexdb', 'cookies', 'serviceworkers', 'cachestorage'],
       });

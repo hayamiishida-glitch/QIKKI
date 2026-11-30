@@ -107,3 +107,11 @@ export function formatVibrationSummary(config: VibrationConfig): string {
   }
   return `Custom (${config.pattern.join('·')}ms)`;
 }
+
+/**
+ * Calculates total vibration pattern duration in milliseconds.
+ */
+export function getVibrationDurationMs(pattern: number[]): number {
+  if (!pattern || pattern.length === 0) return 0;
+  return pattern.reduce((acc, ms) => acc + Math.max(20, ms), 0);
+}

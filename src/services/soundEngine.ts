@@ -328,3 +328,18 @@ export function playReminderSound(
 export function getSoundName(presetId: SoundPresetId): string {
   return SOUND_PRESETS.find((p) => p.id === presetId)?.name ?? 'Crystal Chime';
 }
+
+/**
+ * Calculates total playback duration in milliseconds for a given sound preset and repeat count.
+ */
+export function getSoundDurationMs(
+  presetId: SoundPresetId,
+  repeatCount = 1
+): number {
+  if (presetId === 'silent') return 0;
+  const preset = SOUND_PRESETS.find((p) => p.id === presetId);
+  const baseDuration = preset?.durationMs ?? 800;
+  const count = Math.max(1, Math.min(3, repeatCount));
+  const gapMs = Math.max(700, baseDuration + 320);
+  return (count - 1) * gapMs + baseDuration;
+}
