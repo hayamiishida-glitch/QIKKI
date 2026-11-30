@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Bell, Check, Clock, MapPin, RotateCcw, Vibrate, Volume2, X } from 'lucide-react';
 import type { Reminder } from '../types/reminder';
@@ -47,6 +47,9 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
   const [isVibrating, setIsVibrating] = useState(false);
   const stopAudioRef = useRef<(() => void) | null>(null);
   const stopVibRef = useRef<(() => void) | null>(null);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+  const dismissedKeyRef = useRef<string | null>(null);
 
   // Compute the total alert event cue duration (sound playback + vibration pattern)
   const cueDurationMs = activeReminder
@@ -61,11 +64,24 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
 
   // Total event presentation duration: cue duration + visual display reading time, minimum 7500ms
   const totalEventDurationMs = Math.max(cueDurationMs + 3200, 7500);
+  const activeAlertKey = activeReminder
+    ? `${activeReminder.id}:${isTestPreview ? 'preview' : 'due'}:${totalEventDurationMs}`
+    : '';
 
-  const [remainingMs, setRemainingMs] = useState(totalEventDurationMs);
+  const [countdown, setCountdown] = useState<{
+    key: string;
+    remainingMs: number;
+  }>({
+    key: activeAlertKey,
+    remainingMs: totalEventDurationMs,
+  });
   const [isHoveredOrFocused, setIsHoveredOrFocused] = useState(false);
   const [isManuallyPaused, setIsManuallyPaused] = useState(false);
   const isTimerPaused = isHoveredOrFocused || isManuallyPaused;
+  const remainingMs =
+    countdown.key === activeAlertKey
+      ? countdown.remainingMs
+      : totalEventDurationMs;
 
   const replayCue = (reminder: Reminder) => {
     stopAudioRef.current?.();
@@ -93,10 +109,15 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
       stopAudioRef.current?.();
       stopVibRef.current?.();
       setIsVibrating(false);
+      dismissedKeyRef.current = null;
       return;
     }
 
-    setRemainingMs(totalEventDurationMs);
+    dismissedKeyRef.current = null;
+    setCountdown({
+      key: activeAlertKey,
+      remainingMs: totalEventDurationMs,
+    });
     setIsManuallyPaused(false);
     replayCue(activeReminder);
 
@@ -105,33 +126,60 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
       stopVibRef.current?.();
       setIsVibrating(false);
     };
-  }, [activeReminder?.id, isTestPreview, totalEventDurationMs]);
+  }, [activeAlertKey, activeReminder?.id, totalEventDurationMs]);
 
-  // Auto-dismiss countdown timer: automatically closes the reminder event once its duration is over
+  // Auto-dismiss countdown timer driven by real wall-clock deltas
   useEffect(() => {
-    if (!activeReminder || isTimerPaused) return;
+    if (!activeReminder || !activeAlertKey || isTimerPaused) return;
 
-    const intervalMs = 60;
+    let lastTickMs = Date.now();
     const interval = window.setInterval(() => {
-      setRemainingMs((prev) => {
-        const next = prev - intervalMs;
-        if (next <= 0) {
-          window.clearInterval(interval);
-          onDismiss(activeReminder);
-          return 0;
+      const now = Date.now();
+      const elapsed = Math.max(0, now - lastTickMs);
+      lastTickMs = now;
+      setCountdown((prev) => {
+        const base =
+          prev.key === activeAlertKey ? prev.remainingMs : totalEventDurationMs;
+        if (base <= 0) {
+          return prev.key === activeAlertKey
+            ? prev
+            : { key: activeAlertKey, remainingMs: 0 };
         }
-        return next;
+        return {
+          key: activeAlertKey,
+          remainingMs: Math.max(0, base - elapsed),
+        };
       });
-    }, intervalMs);
+    }, 60);
 
     return () => {
       window.clearInterval(interval);
     };
-  }, [activeReminder, isTimerPaused, onDismiss]);
+  }, [activeReminder?.id, activeAlertKey, isTimerPaused, totalEventDurationMs]);
+
+  // Trigger parent dismissal cleanly outside state updaters when countdown completes
+  useEffect(() => {
+    if (
+      !activeReminder ||
+      !activeAlertKey ||
+      isTimerPaused ||
+      countdown.key !== activeAlertKey ||
+      countdown.remainingMs > 0
+    ) {
+      return;
+    }
+    if (dismissedKeyRef.current === activeAlertKey) return;
+    dismissedKeyRef.current = activeAlertKey;
+    onDismissRef.current(activeReminder);
+  }, [activeReminder, activeAlertKey, countdown.key, countdown.remainingMs, isTimerPaused]);
 
   const handleReplayCue = () => {
     if (!activeReminder) return;
-    setRemainingMs(totalEventDurationMs);
+    dismissedKeyRef.current = null;
+    setCountdown({
+      key: activeAlertKey,
+      remainingMs: totalEventDurationMs,
+    });
     setIsManuallyPaused(false);
     replayCue(activeReminder);
   };
@@ -144,20 +192,25 @@ export const AlertPopupModal: React.FC<AlertPopupModalProps> = ({
     typeof targetCount === 'number' &&
     targetCount > 0 &&
     (activeReminder?.completedCount ?? 0) + 1 >= targetCount;
-  const nextOccurrence =
-    activeReminder && isRecurring && !reachedTargetOnComplete
-      ? computeNextUnskippedOccurrence(
-          activeReminder.id,
-          activeReminder.triggerAt,
-          activeReminder.recurrence,
-          getCompletionAdvanceAfterDate(
-            activeReminder.triggerAt,
-            activeReminder.snoozedUntil,
-            new Date()
-          ),
-          occurrenceExclusions
-        )
-      : null;
+  const nextOccurrence = useMemo(() => {
+    if (!activeReminder || !isRecurring || reachedTargetOnComplete) return null;
+    return computeNextUnskippedOccurrence(
+      activeReminder.id,
+      activeReminder.triggerAt,
+      activeReminder.recurrence,
+      getCompletionAdvanceAfterDate(
+        activeReminder.triggerAt,
+        activeReminder.snoozedUntil,
+        new Date()
+      ),
+      occurrenceExclusions
+    );
+  }, [
+    activeReminder,
+    isRecurring,
+    reachedTargetOnComplete,
+    occurrenceExclusions,
+  ]);
 
   const isDark = notificationTheme === 'dark';
 

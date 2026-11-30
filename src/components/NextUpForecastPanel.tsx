@@ -15,7 +15,7 @@ import {
   type WeatherForecastData,
   type WeatherLocationStatus,
 } from '../hooks/useWeatherForecast';
-import { AnimatedWeatherIcon } from './TopBarWeather';
+import { AnimatedWeatherIcon } from './AnimatedWeatherIcon';
 
 interface NextUpForecastPanelProps {
   status: WeatherLocationStatus;

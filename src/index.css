@@ -131,15 +131,6 @@ input::-moz-selection, textarea::-moz-selection {
   font-variant-numeric: tabular-nums;
 }
 
-.no-scrollbar {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
 .window-drag {
   -webkit-app-region: drag;
 }

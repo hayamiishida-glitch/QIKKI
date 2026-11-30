@@ -1238,12 +1238,7 @@ function createTray() {
   refreshTrayMenu();
   if (process.platform !== 'darwin') {
     tray.on('click', () => {
-      if (!mainWindow) return;
-      if (mainWindow.isVisible()) {
-        mainWindow.focus();
-      } else {
-        showMainWindowFromBackground();
-      }
+      showMainWindowFromBackground();
     });
   }
 }

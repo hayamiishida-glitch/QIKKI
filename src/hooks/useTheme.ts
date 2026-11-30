@@ -46,19 +46,12 @@ export function useTheme() {
     }
   }, [notificationTheme]);
 
-  const toggleAppTheme = () => {
-    setAppTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  };
-
   const resolvedNotificationTheme: ThemeMode =
     notificationTheme === 'match' ? appTheme : notificationTheme;
 
   return {
-    theme: appTheme,
     appTheme,
     setAppTheme,
-    toggleTheme: toggleAppTheme,
-    toggleAppTheme,
     notificationTheme,
     setNotificationTheme,
     resolvedNotificationTheme,

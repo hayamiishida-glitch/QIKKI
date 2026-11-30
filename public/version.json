@@ -1,8 +1,8 @@
 {
-  "version": "1.1.6",
+  "version": "1.1.8",
   "minSupportedVersion": "1.0.0",
-  "releasedAt": "2026-11-27T13:00:00.000Z",
-  "notes": "Version 1.1.6: Disabled microphone prompts on macOS, moved animated weather forecast into Next Up panel, empty initial schedule, and macOS updater/CI refinements.",
+  "releasedAt": "2026-11-29T18:00:00.000Z",
+  "notes": "Version 1.1.8: Major bug fixes across alert auto-dismiss timers, weather sync race handling, state/ref consistency, local data resets, and Electron tray restore, plus dead code cleanup.",
   "platforms": {
     "web": {
       "autoUpdate": true

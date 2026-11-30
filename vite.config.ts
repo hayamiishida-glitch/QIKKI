@@ -8,7 +8,7 @@ const rootDir = import.meta.dirname;
 const pkg = JSON.parse(
   fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf-8'),
 ) as {version?: string};
-const appVersion = pkg.version || '1.1.3';
+const appVersion = pkg.version || '1.1.8';
 
 export default defineConfig(() => {
   return {

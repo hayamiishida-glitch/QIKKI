@@ -651,10 +651,14 @@ export default function App() {
           // Ignore storage errors
         }
         if (mounted) {
+          remindersRef.current = [];
+          deletedRef.current = [];
           setReminders([]);
           setDeletedReminders([]);
         }
       } else {
+        remindersRef.current = active;
+        deletedRef.current = deleted;
         setReminders(active);
         setDeletedReminders(deleted);
       }
@@ -684,6 +688,8 @@ export default function App() {
         } catch {
           // Ignore storage errors
         }
+        remindersRef.current = split.active;
+        deletedRef.current = split.deleted;
         setReminders(split.active);
         setDeletedReminders(split.deleted);
         const nowIso = new Date().toISOString();
@@ -720,6 +726,8 @@ export default function App() {
       lastSyncedSettingsHashRef.current = '';
       const stopQuietSync = storageAdapter.startQuietBackgroundSync(
         (mergedActive, mergedDeleted) => {
+          remindersRef.current = mergedActive;
+          deletedRef.current = mergedDeleted;
           setReminders(mergedActive);
           setDeletedReminders(mergedDeleted);
         }
@@ -911,6 +919,8 @@ export default function App() {
       )
     ) {
       void storageAdapter.purgeExpiredLocal().then(({ active, deleted }) => {
+        remindersRef.current = active;
+        deletedRef.current = deleted;
         setReminders(active);
         setDeletedReminders(deleted);
       });
@@ -1237,10 +1247,10 @@ export default function App() {
     showToast(`Snoozed "${target.title}" for ${minutes >= 60 ? '1 hour' : `${minutes}m`}`);
   };
 
-  const handleDismissAlert = (target: Reminder) => {
+  const handleDismissAlert = useCallback((target: Reminder) => {
     setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
     setIsTestPreview(false);
-  };
+  }, []);
 
   const handleDeleteReminder = async (target: Reminder) => {
     try {
@@ -1249,13 +1259,17 @@ export default function App() {
       // Ignore storage errors
     }
     const deletedItem = await storageAdapter.softDelete(target.id);
-    setReminders((prev) => prev.filter((r) => r.id !== target.id));
+    const nextActive = remindersRef.current.filter((r) => r.id !== target.id);
+    remindersRef.current = nextActive;
+    setReminders(nextActive);
     setAlertQueue((prev) => prev.filter((r) => r.id !== target.id));
     if (deletedItem) {
-      setDeletedReminders((prev) => [
+      const nextDeleted = [
         deletedItem,
-        ...prev.filter((d) => d.id !== deletedItem.id),
-      ]);
+        ...deletedRef.current.filter((d) => d.id !== deletedItem.id),
+      ];
+      deletedRef.current = nextDeleted;
+      setDeletedReminders(nextDeleted);
       if (user) {
         void upsertCloudReminder(user.uid, deletedItem, detectDeviceOrigin()).catch(
           () => {}
@@ -1386,6 +1400,8 @@ export default function App() {
 
   const handleRestoreDeleted = async (target: Reminder) => {
     const { active, deleted } = await storageAdapter.restoreDeleted(target.id);
+    remindersRef.current = active;
+    deletedRef.current = deleted;
     setReminders(active);
     setDeletedReminders(deleted);
     if (user) {
@@ -1401,6 +1417,8 @@ export default function App() {
 
   const handlePermanentDelete = async (target: Reminder) => {
     const { active, deleted } = await storageAdapter.permanentlyDelete(target.id);
+    remindersRef.current = active;
+    deletedRef.current = deleted;
     setReminders(active);
     setDeletedReminders(deleted);
     const nextExclusions = clearExclusionsForReminder(occurrenceExclusions, target.id);
@@ -1417,6 +1435,8 @@ export default function App() {
   const handleClearAllDeleted = async () => {
     const idsToPurge = deletedRef.current.map((d) => d.id);
     const { active, deleted } = await storageAdapter.clearAllDeleted();
+    remindersRef.current = active;
+    deletedRef.current = deleted;
     setReminders(active);
     setDeletedReminders(deleted);
     let nextExclusions = occurrenceExclusions;
@@ -1823,7 +1843,7 @@ export default function App() {
               <PreferencesView
                 preferences={preferences}
                 onUpdatePreferences={updatePreferences}
-                onResetPreferences={resetPreferences}
+                onResetPreferences={() => resetPreferences()}
                 desktopPrefs={desktopPrefs}
                 desktopPrefsLoaded={desktopPrefsLoaded}
                 onUpdateDesktopStartupPrefs={updateDesktopStartupPrefs}
@@ -1950,14 +1970,27 @@ export default function App() {
                         await signOut();
                       }
                       await storageAdapter.clearAllLocalData();
+                      remindersRef.current = [];
+                      deletedRef.current = [];
                       setReminders([]);
                       setDeletedReminders([]);
+                      setAlertQueue([]);
+                      setIsTestPreview(false);
+                      setComposerOpen(false);
+                      setComposerDraft(null);
+                      setContextMenu(null);
+                      setSearchQuery('');
+                      setSelectedCalendarDate(null);
+                      setCongratsPopup(null);
                       const emptyExclusions: OccurrenceExclusions = {
                         skippedDates: {},
                         stopAfterDates: {},
                       };
                       setOccurrenceExclusions(emptyExclusions);
-                      resetPreferences();
+                      disableLocationWeather();
+                      setAppTheme('dark');
+                      setNotificationTheme('match');
+                      resetPreferences({ skipDesktopIpc: true });
                       setSyncStatus(storageAdapter.getStatus());
                       showToast(
                         'Local device data cleared. Cloud data remains safe.'
@@ -1965,14 +1998,27 @@ export default function App() {
                     }}
                     onAccountDeleted={async () => {
                       await storageAdapter.clearAllLocalData();
+                      remindersRef.current = [];
+                      deletedRef.current = [];
                       setReminders([]);
                       setDeletedReminders([]);
+                      setAlertQueue([]);
+                      setIsTestPreview(false);
+                      setComposerOpen(false);
+                      setComposerDraft(null);
+                      setContextMenu(null);
+                      setSearchQuery('');
+                      setSelectedCalendarDate(null);
+                      setCongratsPopup(null);
                       const emptyExclusions: OccurrenceExclusions = {
                         skippedDates: {},
                         stopAfterDates: {},
                       };
                       setOccurrenceExclusions(emptyExclusions);
-                      resetPreferences();
+                      disableLocationWeather();
+                      setAppTheme('dark');
+                      setNotificationTheme('match');
+                      resetPreferences({ skipDesktopIpc: true });
                       setSyncStatus(storageAdapter.getStatus());
                       showToast('Your Qikki account and cloud data have been deleted.');
                     }}

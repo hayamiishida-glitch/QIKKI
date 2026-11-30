@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TemperatureUnit } from './useAppPreferences';
 
 export type WeatherConditionKind =
@@ -324,12 +324,19 @@ export function useWeatherForecast() {
     }
   );
 
+  const targetCoordsRef = useRef<StoredLocationTarget | null>(targetCoords);
+  targetCoordsRef.current = targetCoords;
+  const requestSeqRef = useRef(0);
+
   const loadForTarget = useCallback(async (target: StoredLocationTarget) => {
+    const seq = ++requestSeqRef.current;
     setStatus('loading');
     setErrorMessage(null);
     try {
       const data = await fetchOpenMeteoForecast(target);
+      if (seq !== requestSeqRef.current) return;
       setForecast(data);
+      targetCoordsRef.current = target;
       setTargetCoords(target);
       setStatus('ready');
       try {
@@ -339,6 +346,7 @@ export function useWeatherForecast() {
         // Ignore storage quota errors
       }
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setStatus('error');
       setErrorMessage(
         err instanceof Error
@@ -473,6 +481,8 @@ export function useWeatherForecast() {
   }, []);
 
   const disableLocationWeather = useCallback(() => {
+    requestSeqRef.current++;
+    targetCoordsRef.current = null;
     setForecast(null);
     setTargetCoords(null);
     setErrorMessage(null);
@@ -488,19 +498,19 @@ export function useWeatherForecast() {
   const applyCloudWeatherLocation = useCallback(
     (cloudTarget: StoredLocationTarget | null) => {
       if (!cloudTarget) {
-        setTargetCoords((prev) => {
-          if (!prev) return prev;
-          setForecast(null);
-          setErrorMessage(null);
-          setStatus('unasked');
-          try {
-            localStorage.removeItem(CONSENT_KEY);
-            localStorage.removeItem(SAVED_COORDS_KEY);
-          } catch {
-            // Ignore
-          }
-          return null;
-        });
+        if (!targetCoordsRef.current) return;
+        requestSeqRef.current++;
+        targetCoordsRef.current = null;
+        setTargetCoords(null);
+        setForecast(null);
+        setErrorMessage(null);
+        setStatus('unasked');
+        try {
+          localStorage.removeItem(CONSENT_KEY);
+          localStorage.removeItem(SAVED_COORDS_KEY);
+        } catch {
+          // Ignore
+        }
         return;
       }
 
@@ -510,19 +520,21 @@ export function useWeatherForecast() {
       } catch {
         // Ignore
       }
-      setTargetCoords((prev) => {
-        if (
-          prev &&
-          Math.abs(prev.latitude - cloudTarget.latitude) < 0.0001 &&
-          Math.abs(prev.longitude - cloudTarget.longitude) < 0.0001 &&
-          (prev.locationName || '') === (cloudTarget.locationName || '') &&
-          prev.source === cloudTarget.source
-        ) {
-          return prev;
-        }
-        void loadForTarget(cloudTarget);
-        return cloudTarget;
-      });
+
+      const prev = targetCoordsRef.current;
+      if (
+        prev &&
+        Math.abs(prev.latitude - cloudTarget.latitude) < 0.0001 &&
+        Math.abs(prev.longitude - cloudTarget.longitude) < 0.0001 &&
+        (prev.locationName || '') === (cloudTarget.locationName || '') &&
+        prev.source === cloudTarget.source
+      ) {
+        return;
+      }
+
+      targetCoordsRef.current = cloudTarget;
+      setTargetCoords(cloudTarget);
+      void loadForTarget(cloudTarget);
     },
     [loadForTarget]
   );
@@ -548,6 +560,18 @@ export function useWeatherForecast() {
       void loadForTarget(targetCoords);
     }, 15 * 60 * 1000);
     return () => window.clearInterval(id);
+  }, [status, targetCoords, loadForTarget]);
+
+  // Recover automatically when regaining network connectivity after a transient error
+  useEffect(() => {
+    if (typeof window === 'undefined' || status !== 'error' || !targetCoords) {
+      return;
+    }
+    const handleOnline = () => {
+      void loadForTarget(targetCoords);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
   }, [status, targetCoords, loadForTarget]);
 
   const shouldPromptUser =

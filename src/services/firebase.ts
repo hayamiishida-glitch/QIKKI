@@ -10,10 +10,7 @@ import {
   reauthenticateWithPopup,
   sendPasswordResetEmail,
   setPersistence,
-  signInWithCredential,
   signInWithEmailAndPassword,
-  signInWithPopup,
-  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -128,42 +125,6 @@ async function testConnection(): Promise<void> {
 }
 
 void testConnection();
-
-export async function signInWithGooglePopup(): Promise<User> {
-  await setPersistence(auth, browserLocalPersistence);
-  const credential = await signInWithPopup(auth, googleProvider);
-  return credential.user;
-}
-
-export async function signInWithGoogleCredentialTokens(
-  idToken?: string | null,
-  accessToken?: string | null
-): Promise<User> {
-  await setPersistence(auth, browserLocalPersistence);
-  try {
-    const cred = GoogleAuthProvider.credential(idToken ?? null, accessToken ?? null);
-    const result = await signInWithCredential(auth, cred);
-    return result.user;
-  } catch (err) {
-    if (idToken && accessToken) {
-      try {
-        const accessCred = GoogleAuthProvider.credential(null, accessToken);
-        const result = await signInWithCredential(auth, accessCred);
-        return result.user;
-      } catch {
-        const idCred = GoogleAuthProvider.credential(idToken, null);
-        const result = await signInWithCredential(auth, idCred);
-        return result.user;
-      }
-    }
-    throw err;
-  }
-}
-
-export async function signInWithGoogleRedirectFlow(): Promise<void> {
-  await setPersistence(auth, browserLocalPersistence);
-  await signInWithRedirect(auth, googleProvider);
-}
 
 export async function resolveGoogleRedirectSignIn(): Promise<User | null> {
   try {

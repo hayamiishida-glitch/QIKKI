@@ -822,14 +822,33 @@ class LocalFirstSyncAdapter implements StorageSyncAdapter {
       'cadence_seeded_untouched_v1',
       'qikki_occurrence_exclusions_v1',
       'qikki_app_preferences_v1',
-      'qikki_weather_cache_v1',
-      'qikki_weather_consent_v1',
+      'qikki_weather_location_consent_v1',
+      'qikki_weather_prompt_dismissed_v1',
+      'qikki_weather_coords_v1',
+      'qikki_holidays_cache_v1',
+      'qikki_holiday_countries_v1',
+      'qikki_holiday_provider_support_v1',
+      'qikki_ip_country_v1',
       'cadence_theme_mode',
-      'cadence_notification_theme_pref',
+      'qikki_notification_theme',
     ];
 
     try {
       keysToRemove.forEach((key) => localStorage.removeItem(key));
+      Object.keys(localStorage).forEach((key) => {
+        if (key === 'qikki_custom_avatar' || key.startsWith('qikki_custom_avatar_')) {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch {
+      // Ignore storage errors
+    }
+
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('qikki_auto_reload_guard_v1');
+        sessionStorage.removeItem('qikkiDesktopLoginSession');
+      }
     } catch {
       // Ignore storage errors
     }

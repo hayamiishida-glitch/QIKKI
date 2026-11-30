@@ -306,9 +306,30 @@ export function useAppPreferences() {
     []
   );
 
-  const resetPreferences = useCallback(() => {
-    setPreferences(DEFAULT_PREFERENCES);
-  }, []);
+  const resetPreferences = useCallback(
+    (options?: { skipDesktopIpc?: boolean }) => {
+      setPreferences(DEFAULT_PREFERENCES);
+      setDesktopPrefs((prev) => ({
+        ...prev,
+        launchAtStartup: DEFAULT_PREFERENCES.webStartupPreference,
+        startMinimized: DEFAULT_PREFERENCES.webStartMinimized,
+        minimizeToTray: DEFAULT_PREFERENCES.webMinimizeToTray,
+      }));
+      if (!options?.skipDesktopIpc && isDesktopApp()) {
+        void window.qikkiDesktop
+          ?.setDesktopPrefs?.({
+            launchAtStartup: DEFAULT_PREFERENCES.webStartupPreference,
+            startMinimized: DEFAULT_PREFERENCES.webStartMinimized,
+            minimizeToTray: DEFAULT_PREFERENCES.webMinimizeToTray,
+          })
+          .catch(() => {});
+        void window.qikkiDesktop
+          ?.setAutoUpdatePref?.(DEFAULT_PREFERENCES.autoDownloadUpdates)
+          .catch(() => {});
+      }
+    },
+    []
+  );
 
   return {
     preferences,
